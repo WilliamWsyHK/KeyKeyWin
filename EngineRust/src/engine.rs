@@ -314,6 +314,7 @@ impl BlendedMixedConfig {
 #[derive(Debug, Clone)]
 struct GenericImConfig {
     compose_while_typing: bool,
+    apostrophe_separator: bool,
     clear_reading_on_error: bool,
     should_commit_at_max_radical_length: bool,
     use_dynamic_frequency: bool,
@@ -348,6 +349,7 @@ impl GenericImConfig {
             // Keith Li's personal RelaxHK Cantonese (鬆馳耶魯): live auto-compose + dynamic usage-frequency.
             Self {
                 compose_while_typing: true,
+                apostrophe_separator: false,
                 clear_reading_on_error: false,
                 should_commit_at_max_radical_length: false,
                 use_dynamic_frequency: true,
@@ -366,6 +368,7 @@ impl GenericImConfig {
             // Multi-habit Hong Kong Cantonese table (新耶魯 / NewYale): live auto-compose + dynamic usage-frequency.
             Self {
                 compose_while_typing: true,
+                apostrophe_separator: false,
                 clear_reading_on_error: false,
                 should_commit_at_max_radical_length: false,
                 use_dynamic_frequency: true,
@@ -384,6 +387,7 @@ impl GenericImConfig {
             // Hong Kong Quick 5 (速成五代): 2-key head+tail with default frequency learning.
             Self {
                 compose_while_typing: false,
+                apostrophe_separator: false,
                 clear_reading_on_error: true,
                 should_commit_at_max_radical_length: true,
                 use_dynamic_frequency: true,
@@ -402,6 +406,7 @@ impl GenericImConfig {
             // Hong Kong 5-Stroke (五筆畫): hspnz + wsadz + macOS jkluio (or opt-in G6/T5 uiojkl), live prefix compose + frequency.
             Self {
                 compose_while_typing: true,
+                apostrophe_separator: false,
                 clear_reading_on_error: false,
                 should_commit_at_max_radical_length: false,
                 use_dynamic_frequency: true,
@@ -419,6 +424,7 @@ impl GenericImConfig {
         } else if lower.contains("cj") && lower.ends_with("cin") {
             Self {
                 compose_while_typing: false,
+                apostrophe_separator: false,
                 clear_reading_on_error: true,
                 should_commit_at_max_radical_length: false,
                 use_dynamic_frequency: false,
@@ -436,6 +442,7 @@ impl GenericImConfig {
         } else if lower.contains("simplex") && lower.ends_with("cin") {
             Self {
                 compose_while_typing: false,
+                apostrophe_separator: false,
                 clear_reading_on_error: true,
                 should_commit_at_max_radical_length: true,
                 use_dynamic_frequency: false,
@@ -455,6 +462,7 @@ impl GenericImConfig {
             // `%auto_compose true` in the `.cin` header or per-module plist overrides enable live compose.
             Self {
                 compose_while_typing: false,
+                apostrophe_separator: false,
                 clear_reading_on_error: false,
                 should_commit_at_max_radical_length: false,
                 use_dynamic_frequency: true,
@@ -1728,6 +1736,8 @@ impl EngineRuntime {
         }
         if let Some(root) = self.module_plist_root(module_id) {
             cfg.compose_while_typing = root.get_bool("ComposeWhileTyping", cfg.compose_while_typing);
+            cfg.apostrophe_separator = is_builtin_cangjie_or_quick_module(module_id)
+                && root.get_bool("ApostropheSeparatesCodes", false);
             cfg.clear_reading_on_error = root.get_bool(
                 "ClearReadingBufferAtCompositionError",
                 cfg.clear_reading_on_error,
@@ -2849,6 +2859,7 @@ enum CandidateState {
         items: Vec<String>,
         annotations: Vec<String>,
         live_compose: bool,
+        require_selection: bool,
         module_id: String,
         query_key: String,
         is_wildcard: bool,
@@ -4503,6 +4514,35 @@ impl EngineSession {
             }
         }
 
+        // A separator resolves the current code without emitting apostrophe punctuation.
+        if key_code == b'\'' as u32
+            && !ctrl
+            && !alt
+            && !shift
+            && (ov_modifiers & MOD_NUMLOCK) == 0
+            && !self.generic_keys.is_empty()
+            && is_builtin_cangjie_or_quick_module(&self.active_im)
+            && rt.generic_im_config(&self.active_im).apostrophe_separator
+            && !matches!(self.candidates, CandidateState::Generic { require_selection: true, .. })
+        {
+            let module_id = self.active_im.clone();
+            if let Some(cin) = rt.lookup_cin_table(&module_id) {
+                let cfg = rt.generic_im_config(&module_id);
+                let pat: String = self.generic_keys.iter().collect();
+                let (cands, _) = rt.lookup_generic_candidates(&module_id, &cin, &cfg, &pat, 256, false);
+                if cands.is_empty() {
+                    self.beep = true;
+                    self.state_changed = true;
+                } else {
+                    self.compose_generic(rt, &module_id, &cin, &cfg, true, false);
+                    if let CandidateState::Generic { require_selection, .. } = &mut self.candidates {
+                        *require_selection = true;
+                    }
+                }
+                return self.finalize_step_snapshot(rt, true);
+            }
+        }
+
         // Handle active candidate panel first (except live ComposeWhileTyping radical keys)
         if self.candidates.is_visible() {
             if let Some(handled) = self.handle_candidate_panel_key(rt, key_code, ov_modifiers) {
@@ -6057,6 +6097,11 @@ impl EngineSession {
                         return Some(true);
                     }
                 }
+                if matches!(self.candidates, CandidateState::Generic { require_selection: true, .. }) {
+                    self.beep = true;
+                    self.state_changed = true;
+                    return Some(true);
+                }
                 // For Generic .cin candidate panels: valid radical keys in `self.active_im` either
                 // continue live ComposeWhileTyping or auto-commit the highlighted candidate and start
                 // the next composition (matching `OVIMGenericContext::candidateNonPanelKeyReceived`).
@@ -7226,6 +7271,7 @@ impl EngineSession {
                 items,
                 annotations,
                 live_compose,
+                require_selection,
                 module_id,
                 query_key,
                 is_wildcard,
@@ -7252,6 +7298,7 @@ impl EngineSession {
                 let live = *live_compose;
                 let prev_page = self.cand_page;
                 let prev_highlight = self.cand_highlight;
+                let required = *require_selection;
                 let db_path = rt.user_phrase_db_path();
                 let persisted = user_db::remove_generic_candidate_order(
                     &db_path,
@@ -7275,11 +7322,15 @@ impl EngineSession {
                                 items: new_items,
                                 annotations: Vec::new(),
                                 live_compose: live,
+                                require_selection: required,
                                 module_id: mod_id,
                                 query_key: qk,
                                 is_wildcard: wc,
                             };
                         }
+                    }
+                    if let CandidateState::Generic { require_selection, .. } = &mut self.candidates {
+                        *require_selection = required;
                     }
                     if self.candidates.is_visible() {
                         let pc = self.page_count().max(1);
@@ -9111,6 +9162,7 @@ impl EngineSession {
             items: cands,
             annotations,
             live_compose,
+            require_selection: false,
             module_id: module_id.to_string(),
             query_key,
             is_wildcard,
@@ -10261,6 +10313,7 @@ impl EngineSession {
                         items: ov_items,
                         annotations: Vec::new(),
                         live_compose: false,
+                        require_selection: false,
                         module_id: cfg.use_override_table.clone(),
                         query_key: ch.to_string(),
                         is_wildcard: false,
@@ -14133,6 +14186,81 @@ go 哥
         drop(sess);
         drop(rt);
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_cangjie_quick_apostrophe_separator() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("kk_separator_{}_{}", std::process::id(), stamp));
+        let data_dir = root.join("data");
+        let user_dir = root.join("user");
+        fs::create_dir_all(data_dir.join("Databases")).unwrap();
+        fs::create_dir_all(&user_dir).unwrap();
+        let ids = ["Generic-cj-cin", "Generic-cj5-hk-cin", "Generic-simplex-cin", "Generic-simplex5-hk-cin"];
+        let cin = "%gen_inp\n%selkey 123456789\n%keyname begin\na 日\nh 竹\ni 戈\nm 一\no 人\nq 手\ny 卜\nz 重\n%keyname end\n%chardef begin\nhqi 我\namyo 是\nhq 牛\nhq 牜\n%chardef end\n";
+        let tables = ids.iter().map(|id| CinTable::parse_str(id, cin).unwrap()).collect();
+        let klm = crate::klm::build_klm_bytes(&crate::klm::KlmBuildInput {
+            version: "separator-test".to_string(),
+            unigrams: BTreeMap::new(),
+            bigrams: Vec::new(),
+            bpmf_fwd: BTreeMap::new(),
+            bpmf_rev: BTreeMap::new(),
+            assoc: BTreeMap::new(),
+            tc2sc_stage0: BTreeMap::new(),
+            tc2sc_stage1: BTreeMap::new(),
+            system_cins: tables,
+            canned_messages_xml: String::new(),
+        }).unwrap();
+        fs::write(data_dir.join("Databases/KeyKeyLexicon.klm"), klm).unwrap();
+        for id in ids {
+            for live in [false, true] {
+                fs::write(user_dir.join("com.keykeywin.KeyKey.plist"),
+                    format!("<plist><dict><key>PrimaryInputMethod</key><string>{id}</string></dict></plist>")).unwrap();
+                fs::write(user_dir.join(format!("com.keykeywin.KeyKey.{id}.plist")),
+                    format!("<plist><dict><key>ApostropheSeparatesCodes</key><true/><key>ComposeWhileTyping</key><{}/><key>ClearReadingBufferAtCompositionError</key><true/><key>ShouldCommitAtMaximumRadicalLength</key><false/><key>MaximumRadicalLength</key><string>5</string><key>UseCharactersSupportedByEncoding</key><string></string></dict></plist>", if live { "true" } else { "false" })).unwrap();
+                let mut rt = EngineRuntime::initialize(data_dir.clone(), user_dir.clone(), "zh_HK".to_string()).unwrap();
+                let mut sess = EngineSession::new();
+                sess.activate(&mut rt);
+                for key in b"hqi" { sess.handle_ov_key(&mut rt, *key as u32, 0, ""); }
+                assert!(sess.test_ov_key(&mut rt, b'\'' as u32, 0));
+                let first = sess.handle_ov_key(&mut rt, b'\'' as u32, 0, "");
+                assert_eq!(first.committed_text, "我", "{id}, live={live}");
+                for key in b"amyo" { sess.handle_ov_key(&mut rt, *key as u32, 0, ""); }
+                let second = sess.handle_ov_key(&mut rt, b'\'' as u32, 0, "");
+                assert_eq!(second.committed_text, "是", "{id}, live={live}");
+
+                for key in b"hq" { sess.handle_ov_key(&mut rt, *key as u32, 0, ""); }
+                let ambiguous = sess.handle_ov_key(&mut rt, b'\'' as u32, 0, "");
+                assert!(ambiguous.committed_text.is_empty() && ambiguous.candidate_visible);
+                assert_eq!(ambiguous.candidates, vec!["牛", "牜"]);
+                let blocked = sess.handle_ov_key(&mut rt, b'a' as u32, 0, "");
+                assert!(blocked.beep && blocked.committed_text.is_empty() && blocked.candidate_visible);
+                let selected = sess.handle_ov_key(&mut rt, b'2' as u32, 0, "");
+                assert_eq!(selected.committed_text, "牜");
+                sess.handle_ov_key(&mut rt, b'a' as u32, 0, "");
+                let edited = sess.handle_ov_key(&mut rt, KEY_BACKSPACE, 0, "");
+                assert!(edited.composing_text.is_empty());
+
+                sess.handle_ov_key(&mut rt, b'z' as u32, 0, "");
+                let invalid = sess.handle_ov_key(&mut rt, b'\'' as u32, 0, "");
+                assert!(invalid.beep && invalid.committed_text.is_empty() && !invalid.composing_text.is_empty());
+                sess.handle_ov_key(&mut rt, KEY_ESC, 0, "");
+                let punct = sess.handle_ov_key(&mut rt, b'\'' as u32, 0, "");
+                assert_eq!(punct.committed_text, "、");
+                sess.deactivate(&mut rt);
+            }
+            fs::write(user_dir.join(format!("com.keykeywin.KeyKey.{id}.plist")),
+                "<plist><dict><key>ComposeWhileTyping</key><true/><key>ShouldCommitAtMaximumRadicalLength</key><false/><key>MaximumRadicalLength</key><string>5</string><key>UseCharactersSupportedByEncoding</key><string></string></dict></plist>").unwrap();
+            let mut rt = EngineRuntime::initialize(data_dir.clone(), user_dir.clone(), "zh_HK".to_string()).unwrap();
+            let mut sess = EngineSession::new();
+            sess.activate(&mut rt);
+            for key in b"hqi" { sess.handle_ov_key(&mut rt, *key as u32, 0, ""); }
+            let normal = sess.handle_ov_key(&mut rt, b'\'' as u32, 0, "");
+            assert_eq!(normal.committed_text, "我、", "disabled separator must preserve punctuation for {id}");
+            sess.deactivate(&mut rt);
+        }
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

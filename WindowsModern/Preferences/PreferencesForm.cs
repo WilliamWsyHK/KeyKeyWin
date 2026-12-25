@@ -144,6 +144,7 @@ namespace KeyKeyPreferences
         private CheckBox _chkCjCommitAtMax;
         private CheckBox _chkCjDynamicFreq;
         private CheckBox _chkCjAutoCompose;
+        private CheckBox _chkCjApostropheSeparator;
         private CheckBox _chkCjClearOnError;
         private CheckBox _chkCjWildcard;
         private CheckBox _chkCjShiftUppercase;
@@ -152,6 +153,7 @@ namespace KeyKeyPreferences
         private CheckBox _chkSimplexDynamicFreq;
         private CheckBox _chkSimplexSpaceFirst;
         private CheckBox _chkSimplexAutoCompose;
+        private CheckBox _chkSimplexApostropheSeparator;
         private CheckBox _chkSimplexClearOnError;
         private CheckBox _chkSimplexShiftUppercase;
         private ComboBox _cmbSimplexPunctStyle;
@@ -2507,6 +2509,14 @@ namespace KeyKeyPreferences
             };
             AddRow(cjGrid, null, _chkCjAutoCompose);
 
+            _chkCjApostropheSeparator = new CheckBox { Text = T("以單引號分隔字碼", "以单引号分隔字码", "Use apostrophe to separate character codes."), AutoSize = true };
+            _chkCjApostropheSeparator.CheckedChanged += (s, e) =>
+            {
+                if (_loadingCjSimplex) return;
+                MirrorCangjieBoolOption("ApostropheSeparatesCodes", _chkCjApostropheSeparator.Checked);
+            };
+            AddRow(cjGrid, null, _chkCjApostropheSeparator);
+
             AddRow(cjGrid, null, new Label
             {
                 Text = T("註：「組字錯誤時清除字根」與「打字時同時組字」不可同時勾選。", "注：“组字错误时清除字根”与“打字时同时组字”不可同时勾选。", "Note: \"Clear reading buffer on error\" and \"Auto compose\" cannot be enabled together."),
@@ -2597,6 +2607,14 @@ namespace KeyKeyPreferences
                 MirrorSimplexBoolOption("ComposeWhileTyping", _chkSimplexAutoCompose.Checked);
             };
             AddRow(simGrid, null, _chkSimplexAutoCompose);
+
+            _chkSimplexApostropheSeparator = new CheckBox { Text = T("以單引號分隔字碼", "以单引号分隔字码", "Use apostrophe to separate character codes."), AutoSize = true };
+            _chkSimplexApostropheSeparator.CheckedChanged += (s, e) =>
+            {
+                if (_loadingCjSimplex) return;
+                MirrorSimplexBoolOption("ApostropheSeparatesCodes", _chkSimplexApostropheSeparator.Checked);
+            };
+            AddRow(simGrid, null, _chkSimplexApostropheSeparator);
 
             AddRow(simGrid, null, new Label
             {
@@ -6520,6 +6538,7 @@ namespace KeyKeyPreferences
                     _chkCjCommitAtMax.Checked = _cjDoc.GetBool("ShouldCommitAtMaximumRadicalLength", false);
                     _chkCjDynamicFreq.Checked = _cjDoc.GetBool("UseDynamicFrequency", false);
                     _chkCjAutoCompose.Checked = cjAuto;
+                    _chkCjApostropheSeparator.Checked = _cjDoc.GetBool("ApostropheSeparatesCodes", false);
                     _chkCjClearOnError.Checked = cjClear;
                     string cjMatchZero = _cjDoc.GetString("MatchZeroOrMoreChar", "*");
                     string cjMatchOne = _cjDoc.GetString("MatchOneChar", "?");
@@ -6545,6 +6564,7 @@ namespace KeyKeyPreferences
                     _chkSimplexDynamicFreq.Checked = _simplexDoc.GetBool("UseDynamicFrequency", defSimDyn);
                     _chkSimplexSpaceFirst.Checked = _simplexDoc.GetBool("UseSpaceAsFirstCandidateSelectionKey", false);
                     _chkSimplexAutoCompose.Checked = simAuto;
+                    _chkSimplexApostropheSeparator.Checked = _simplexDoc.GetBool("ApostropheSeparatesCodes", false);
                     _chkSimplexClearOnError.Checked = simClear;
                     if (_chkSimplexShiftUppercase != null)
                     {
@@ -7868,6 +7888,22 @@ namespace KeyKeyPreferences
             // 2. Cangjie & Quick independent Gen 3 vs Gen 5 editing (zero blind cross-generation overwrite)
             SelectPage(_tabCangjieSimplex);
             string origCjGen = SelectedComboKey(_cmbCjGeneration, "3");
+            SelectComboByKey(_cmbCjGeneration, "3");
+            bool origCjSep3 = _chkCjApostropheSeparator.Checked;
+            bool origQuickSep3 = _chkSimplexApostropheSeparator.Checked;
+            SelectComboByKey(_cmbCjGeneration, "5");
+            bool origCjSep5 = _chkCjApostropheSeparator.Checked;
+            bool origQuickSep5 = _chkSimplexApostropheSeparator.Checked;
+            _chkCjApostropheSeparator.Checked = !origCjSep5;
+            _chkSimplexApostropheSeparator.Checked = !origQuickSep5;
+            bool separatorsIsolated =
+                _genericDocs["Generic-cj5-hk-cin"].GetBool("ApostropheSeparatesCodes", false) == !origCjSep5 &&
+                _genericDocs["Generic-simplex5-hk-cin"].GetBool("ApostropheSeparatesCodes", false) == !origQuickSep5 &&
+                _genericDocs["Generic-cj-cin"].GetBool("ApostropheSeparatesCodes", false) == origCjSep3 &&
+                _genericDocs["Generic-simplex-cin"].GetBool("ApostropheSeparatesCodes", false) == origQuickSep3;
+            _chkCjApostropheSeparator.Checked = origCjSep5;
+            _chkSimplexApostropheSeparator.Checked = origQuickSep5;
+            if (!separatorsIsolated) return false;
             SelectComboByKey(_cmbCjGeneration, "5");
             string origPunct5 = SelectedComboKey(_cmbCjPunctStyle, "");
             string origSimPunct5 = SelectedComboKey(_cmbSimplexPunctStyle, "");

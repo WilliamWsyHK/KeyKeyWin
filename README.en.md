@@ -207,6 +207,8 @@ Every screenshot below is captured directly from KeyKeyWin's production **Direct
 | **Traditional Phonetic (`傳統注音`)** | `注` | Classic character-by-character Bopomofo with independent keyboard layout and optional Big5 filter. |
 | **Custom `.cin` Tables (`自訂碼表`)** | `泛` | Double-click or drag-and-drop any UTF-8, UTF-16, or Big5/CP950 `.cin` table (`HK.cin`, etc.) with live auto-compose, `1–9, 0` fallback, `%keep_key_case`, HKSCS Plane-2 (`𨋢`), and accumulated frequency ordering. |
 
+For built-in Cangjie and Quick, **Preferences → Cangjie / Quick → Use apostrophe to separate character codes** is off by default and can be set independently for each method and generation. With it enabled, `'` after a code commits its only candidate, or opens a candidate list when there are multiple matches; select one before typing the next code. For example, `hqi'amyo` can enter `我是` in Cangjie if each code has one candidate (confirm the last code with Space or another apostrophe). An invalid code beeps and remains editable. An apostrophe when idle keeps its normal punctuation behavior.
+
 ### Everyday Keyboard Shortcuts
 
 | Shortcut | Action |
