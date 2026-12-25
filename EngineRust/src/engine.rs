@@ -10487,7 +10487,16 @@ impl EngineSession {
                     && self.generic_keys.len() >= cfg.max_radical_length
                     && !exclude_end_key)
             {
-                self.compose_generic(rt, module_id, &cin, &cfg, true, false);
+                let defer_single = cfg.apostrophe_separator
+                    && rt.lookup_generic_candidates(
+                        module_id,
+                        &cin,
+                        &cfg,
+                        &self.generic_keys.iter().collect::<String>(),
+                        2,
+                        true,
+                    ).0.len() == 1;
+                self.compose_generic(rt, module_id, &cin, &cfg, !defer_single, defer_single);
                 return true;
             }
 
@@ -14198,7 +14207,7 @@ go 哥
         fs::create_dir_all(data_dir.join("Databases")).unwrap();
         fs::create_dir_all(&user_dir).unwrap();
         let ids = ["Generic-cj-cin", "Generic-cj5-hk-cin", "Generic-simplex-cin", "Generic-simplex5-hk-cin"];
-        let cin = "%gen_inp\n%selkey 123456789\n%keyname begin\na 日\nh 竹\ni 戈\nm 一\no 人\nq 手\ny 卜\nz 重\n%keyname end\n%chardef begin\nhqi 我\namyo 是\nhq 牛\nhq 牜\n%chardef end\n";
+        let cin = "%gen_inp\n%selkey 123456789\n%keyname begin\na 日\nh 竹\ni 戈\nm 一\no 人\nq 手\ny 卜\nz 重\n%keyname end\n%chardef begin\nhqi 我\namyo 是\nha 我\nam 是\nhq 牛\nhq 牜\n%chardef end\n";
         let tables = ids.iter().map(|id| CinTable::parse_str(id, cin).unwrap()).collect();
         let klm = crate::klm::build_klm_bytes(&crate::klm::KlmBuildInput {
             version: "separator-test".to_string(),
@@ -14244,6 +14253,23 @@ go 哥
                 sess.handle_ov_key(&mut rt, b'a' as u32, 0, "");
                 let edited = sess.handle_ov_key(&mut rt, KEY_BACKSPACE, 0, "");
                 assert!(edited.composing_text.is_empty());
+
+                if id.contains("simplex") {
+                    sess.deactivate(&mut rt);
+                    drop(rt);
+                    fs::write(user_dir.join(format!("com.keykeywin.KeyKey.{id}.plist")),
+                        "<plist><dict><key>ApostropheSeparatesCodes</key><true/><key>ComposeWhileTyping</key><true/><key>ShouldCommitAtMaximumRadicalLength</key><true/><key>MaximumRadicalLength</key><string>2</string><key>UseCharactersSupportedByEncoding</key><string></string></dict></plist>").unwrap();
+                    rt = EngineRuntime::initialize(data_dir.clone(), user_dir.clone(), "zh_HK".to_string()).unwrap();
+                    sess = EngineSession::new();
+                    sess.activate(&mut rt);
+                    sess.handle_ov_key(&mut rt, b'h' as u32, 0, "");
+                    let at_limit = sess.handle_ov_key(&mut rt, b'a' as u32, 0, "");
+                    assert!(at_limit.committed_text.is_empty() && at_limit.candidate_visible);
+                    assert_eq!(sess.handle_ov_key(&mut rt, b'\'' as u32, 0, "").committed_text, "我");
+                    sess.handle_ov_key(&mut rt, b'a' as u32, 0, "");
+                    sess.handle_ov_key(&mut rt, b'm' as u32, 0, "");
+                    assert_eq!(sess.handle_ov_key(&mut rt, b'\'' as u32, 0, "").committed_text, "是");
+                }
 
                 sess.handle_ov_key(&mut rt, b'z' as u32, 0, "");
                 let invalid = sess.handle_ov_key(&mut rt, b'\'' as u32, 0, "");
