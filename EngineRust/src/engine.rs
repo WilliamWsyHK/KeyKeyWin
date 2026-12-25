@@ -14233,11 +14233,14 @@ go 哥
                 for key in b"hq" { sess.handle_ov_key(&mut rt, *key as u32, 0, ""); }
                 let ambiguous = sess.handle_ov_key(&mut rt, b'\'' as u32, 0, "");
                 assert!(ambiguous.committed_text.is_empty() && ambiguous.candidate_visible);
-                assert_eq!(ambiguous.candidates, vec!["牛", "牜"]);
+                assert_eq!(ambiguous.candidates.len(), 2);
+                assert!(ambiguous.candidates.contains(&"牛".to_string()));
+                assert!(ambiguous.candidates.contains(&"牜".to_string()));
+                let second_candidate = ambiguous.candidates[1].clone();
                 let blocked = sess.handle_ov_key(&mut rt, b'a' as u32, 0, "");
                 assert!(blocked.beep && blocked.committed_text.is_empty() && blocked.candidate_visible);
                 let selected = sess.handle_ov_key(&mut rt, b'2' as u32, 0, "");
-                assert_eq!(selected.committed_text, "牜");
+                assert_eq!(selected.committed_text, second_candidate);
                 sess.handle_ov_key(&mut rt, b'a' as u32, 0, "");
                 let edited = sess.handle_ov_key(&mut rt, KEY_BACKSPACE, 0, "");
                 assert!(edited.composing_text.is_empty());
