@@ -9204,6 +9204,7 @@ impl EngineSession {
             items,
             annotations,
             live_compose: true,
+            require_selection: false,
             module_id: self.active_im.clone(),
             query_key: pat,
             is_wildcard: false,
