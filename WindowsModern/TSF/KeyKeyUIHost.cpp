@@ -616,7 +616,8 @@ private:
                 if (!r.readFloatingBarState(st) || !r.readI32(savedX) || !r.readI32(savedY) ||
                     !r.readBool(updateOnly) || !r.readMenuSnapshot(menuSnap) ||
                     !r.readFloatingBarPunctTail(
-                        st, menuSnap.punctuationKeyboardAvailable, m_punctuationKeyboardWindow.isVisible())) {
+                        st, menuSnap.punctuationKeyboardAvailable, m_punctuationKeyboardWindow.isVisible()) ||
+                    !r.readFloatingBarCapsAndMenuTail(st, menuSnap)) {
                     return 0;
                 }
                 // In multi-UI-thread processes (e.g. WinUI 3 / Electron), a non-composing sibling

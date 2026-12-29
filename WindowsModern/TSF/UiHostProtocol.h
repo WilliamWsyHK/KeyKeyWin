@@ -420,13 +420,31 @@ public:
     // Optional trailing 2-byte ShowFloatingBar tail (after MenuSnapshot) preserving
     // bi-directional wire compatibility with pre-reboot v2 TSF/UIHost peers.
     bool readFloatingBarPunctTail(FloatingBarState& out, bool fallbackAvailable, bool fallbackOpen) {
-        if (remaining() >= 2) {
-            return readBool(out.punctKeyboardAvailable) &&
-                   readBool(out.punctKeyboardOpen);
+        if (remaining() == 0) {
+            out.punctKeyboardAvailable = fallbackAvailable;
+            out.punctKeyboardOpen = fallbackOpen;
+            return true;
         }
-        out.punctKeyboardAvailable = fallbackAvailable;
-        out.punctKeyboardOpen = fallbackOpen;
-        return true;
+        if (remaining() < 2) {
+            return false;
+        }
+        return readBool(out.punctKeyboardAvailable) &&
+               readBool(out.punctKeyboardOpen);
+    }
+
+    // Optional trailing 2-byte ShowFloatingBar EOF tail (strictly after FloatingBarPunctTail)
+    // carrying isCapsLockUpper and toggleFullWidthWithShiftSpace without shifting pre-reboot offsets.
+    bool readFloatingBarCapsAndMenuTail(FloatingBarState& outBar, KeyKeyPopupMenuSnapshot& outMenu) {
+        if (remaining() == 0) {
+            outBar.isCapsLockUpper = (!outBar.isAlphanumeric && !outBar.hideChiEngButton && outBar.badgeGlyph == L"A");
+            outMenu.toggleFullWidthWithShiftSpace = false;
+            return true;
+        }
+        if (remaining() < 2) {
+            return false;
+        }
+        return readBool(outBar.isCapsLockUpper) &&
+               readBool(outMenu.toggleFullWidthWithShiftSpace);
     }
 
     bool readMenuSnapshot(KeyKeyPopupMenuSnapshot& out) {

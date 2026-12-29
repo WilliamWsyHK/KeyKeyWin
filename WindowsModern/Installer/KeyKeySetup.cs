@@ -40,15 +40,15 @@ using Microsoft.Win32.SafeHandles;
 [assembly: AssemblyCompany("KeyKeyWin")]
 [assembly: AssemblyProduct("KeyKey for Windows 11")]
 [assembly: AssemblyCopyright("KeyKeyWin created by Keith Li. MIT License.")]
-[assembly: AssemblyVersion("1.1.1.0")]
-[assembly: AssemblyFileVersion("1.1.1.0")]
-[assembly: AssemblyInformationalVersion("1.1.1-win11-2026")]
+[assembly: AssemblyVersion("1.1.2.0")]
+[assembly: AssemblyFileVersion("1.1.2.0")]
+[assembly: AssemblyInformationalVersion("1.1.2-win11-2026")]
 
 namespace KeyKeyInstaller
 {
     internal static class KeyKeySetupProgram
     {
-        public const string ReleaseVersion = "1.1.1";
+        public const string ReleaseVersion = "1.1.2";
         private static readonly byte[] PayloadOverlayMagic = Encoding.ASCII.GetBytes("KKTG2026");
         private const int PayloadOverlayHeaderSize = 48; // 8B magic + 8B Int64 length + 32B SHA-256
         private const string UninstallRegPath = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\KeyKeyWin";
@@ -1063,6 +1063,8 @@ namespace KeyKeyInstaller
                 generalDoc.SetString("OneKeyTriggerKey", "");
             if (!generalDoc.Strings.ContainsKey("IgnoreShiftAsAlphanumericModeToggleKey"))
                 generalDoc.SetBool("IgnoreShiftAsAlphanumericModeToggleKey", true);
+            if (!generalDoc.Strings.ContainsKey("ToggleFullWidthWithShiftSpace"))
+                generalDoc.SetBool("ToggleFullWidthWithShiftSpace", false);
             if (!generalDoc.Strings.ContainsKey("ChineseConverterToggleKey"))
                 generalDoc.SetString("ChineseConverterToggleKey", "");
             if (!generalDoc.Strings.ContainsKey("RepeatLastCommitTextKey"))
@@ -1641,6 +1643,7 @@ namespace KeyKeyInstaller
                     genDoc.GetString("UiLanguage") != "zh-HK" ||
                     genDoc.GetString("OneKeyTriggerKey", "BAD") != "" ||
                     genDoc.GetBool("IgnoreShiftAsAlphanumericModeToggleKey", false) != true ||
+                    genDoc.GetBool("ToggleFullWidthWithShiftSpace", true) != false ||
                     genDoc.GetString("ChineseConverterToggleKey", "BAD") != "" ||
                     genDoc.GetString("RepeatLastCommitTextKey", "BAD") != "")
                     throw new Exception("Personalization plist values mismatch.");
@@ -3657,15 +3660,15 @@ namespace KeyKeyInstaller
                 _lblFinishGuide.Text = T(
                     "快速上手：\n" +
                     "• 重新啟動電腦後按 Win + Space 切換至「KeyKey」，工作列會顯示輸入模式圖示（粵／鬆／耶／速／倉／筆／拼／注）\n" +
-                    "• 點按浮動列 [中/英] 切換中英 · 按 Shift + Space 切換全／半形 · 按 Ctrl + \\ 切換模組\n" +
+                    "• 點按浮動列 [中/英] 切換中英 · 點按 [半/全] 切換全／半形 · 按 Ctrl + \\ 切換模組\n" +
                     "• 任何時候在檔案總管雙擊有效的 .cin 檔案即可匯入自訂輸入法表格",
                     "快速上手：\n" +
                     "• 重新启动电脑后按 Win + Space 切换至“KeyKey”，任务栏会显示输入模式图标（粤／松／耶／速／仓／笔／拼／注）\n" +
-                    "• 点按浮动栏 [中/英] 切换中英 · 按 Shift + Space 切换全／半角 · 按 Ctrl + \\ 切换模块\n" +
+                    "• 点按浮动栏 [中/英] 切换中英 · 点按 [半/全] 切换全／半角 · 按 Ctrl + \\ 切换模块\n" +
                     "• 任何时候在资源管理器双击有效的 .cin 文件即可导入自定义输入法码表",
                     "Quick Start:\n" +
                     "• After rebooting Windows, press Win + Space to select 'KeyKey' (taskbar shows live mode glyph)\n" +
-                    "• Click [中/英] for Chinese/English · Press Shift + Space for Full/Half-width · Press Ctrl + \\ to cycle IMs\n" +
+                    "• Click [中/英] for Chinese/English · Click [半/全] for Full/Half-width · Press Ctrl + \\ to cycle IMs\n" +
                     "• Double-click any valid .cin file in Windows Explorer anytime to import custom tables");
                 _grpSandbox.Text = T("（選用）試打預覽區（建議重新啟動 Windows 後正常使用）", "（可选）试打预览区（建议重新启动 Windows 后正常使用）", "(Optional) Typing Preview (reboot Windows recommended for full operation)");
                 _chkOpenPrefs.Text = T("完成後開啟 KeyKey 偏好設定", "完成后打开 KeyKey 偏好设置", "Open KeyKey Preferences after closing Setup");
@@ -3851,9 +3854,10 @@ namespace KeyKeyInstaller
                             _lblFinishGuide.Text.IndexOf("One-Key", StringComparison.OrdinalIgnoreCase) >= 0 ||
                             _lblFinishGuide.Text.IndexOf("\u55AE\u64CA Shift", StringComparison.Ordinal) >= 0 ||
                             _lblFinishGuide.Text.IndexOf("\u5355\u51FB Shift", StringComparison.Ordinal) >= 0 ||
-                            _lblFinishGuide.Text.IndexOf("Tap Shift", StringComparison.OrdinalIgnoreCase) >= 0)
+                            _lblFinishGuide.Text.IndexOf("Tap Shift", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            _lblFinishGuide.Text.IndexOf("Shift + Space", StringComparison.OrdinalIgnoreCase) >= 0)
                         {
-                            throw new Exception("SetupWizardForm Quick Start must not advertise disabled-by-default One-Key or Shift toggle shortcut at lang=" + _lang);
+                            throw new Exception("SetupWizardForm Quick Start must not advertise disabled-by-default One-Key, Shift toggle, or Shift+Space shortcut at lang=" + _lang);
                         }
                         if (_lblRebootNotice == null || string.IsNullOrWhiteSpace(_lblRebootNotice.Text) ||
                             _lblWelcomeLead == null ||

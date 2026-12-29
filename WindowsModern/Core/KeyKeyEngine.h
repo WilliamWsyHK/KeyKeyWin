@@ -84,6 +84,7 @@ struct KeyKeyAppearanceSettings {
     std::string textColor;
     int lastSymbolTablePage = 0;
     bool commitRawAsciiOnShiftToggle = false;
+    bool toggleFullWidthWithShiftSpace = false;
 };
 
 struct KeyKeyStepResult {
@@ -256,6 +257,8 @@ public:
     void deactivate();
     void clearComposition();
     void cancelPendingShiftTap();
+    void resetShiftHoldState();
+    bool wasShiftHoldUsedForModifier() const;
 
     bool isAlphanumericMode() const;
     void setAlphanumericMode(bool alphanumeric);
@@ -269,7 +272,8 @@ public:
                                       UINT scanCode,
                                       const BYTE keyState[256],
                                       bool isKeyUp,
-                                      bool testOnly);
+                                      bool testOnly,
+                                      bool isAutoRepeat = false);
 
     // Passive pass-through observer called by TSF OnTestKeyDown when *pfEaten==FALSE (and on focus reset)
     // so contextual post-digit punctuation (12:30, 3.14, 1,000) works without mutating testOnly probes.
@@ -319,6 +323,10 @@ private:
     bool m_fullWidthMode = false;
     bool m_shiftTapPending = false;
     bool m_shiftTapAccepted = false;
+    bool m_shiftHoldActive = false;
+    bool m_shiftUsedDuringHold = false;
+    bool m_lShiftHeld = false;
+    bool m_rShiftHeld = false;
     ULONGLONG m_shiftDownTick = 0;
 };
 

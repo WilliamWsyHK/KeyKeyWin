@@ -3037,6 +3037,7 @@ int main(int argc, char* argv[]) {
                   << "<plist version=\"1.0\"><dict>\n"
                   << "  <key>PrimaryInputMethod</key><string>Generic-cj5-hk-cin</string>\n"
                   << "  <key>EnablesCapsLockAsAlphanumericModeToggle</key><string>true</string>\n"
+                  << "  <key>ToggleFullWidthWithShiftSpace</key><string>true</string>\n"
                   << "</dict></plist>\n";
         }
         sRt.checkAndReloadConfigIfNeeded(true);
@@ -6608,6 +6609,219 @@ int main(int argc, char* argv[]) {
 
             s45->deactivate();
         }
+    }
+
+    // 46. v1.1.2 Caps Lock + Shift 2x2 Trap Guard & Opt-In Shift+Space Full-Width + Rollover Guard
+    {
+        std::filesystem::path u46 = tempUser / "v112_capslock_shift_shiftspace";
+        std::filesystem::create_directories(u46, ec);
+        auto writePlist46 = [&](bool ignoreShift, bool capsAlpha, bool shiftSpaceFullWidth) {
+            std::ofstream pl(u46 / "com.keykeywin.KeyKey.plist", std::ios::binary | std::ios::trunc);
+            pl << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+               << "<plist version=\"1.0\"><dict>\n"
+               << "  <key>PrimaryInputMethod</key><string>Generic-Relaxhk-cin</string>\n"
+               << "  <key>IgnoreShiftAsAlphanumericModeToggleKey</key><string>" << (ignoreShift ? "true" : "false") << "</string>\n"
+               << "  <key>EnablesCapsLockAsAlphanumericModeToggle</key><string>" << (capsAlpha ? "true" : "false") << "</string>\n"
+               << "  <key>ToggleFullWidthWithShiftSpace</key><string>" << (shiftSpaceFullWidth ? "true" : "false") << "</string>\n"
+               << "</dict></plist>\n";
+        };
+        KeyKeyEngineRuntime rt46(dataDir, u46.wstring(), "zh_HK", false);
+        Expect(rt46.isInitialized(), "Section 46: Runtime initialized for v1.1.2 regression suite");
+        Expect(!rt46.appearanceSettings().toggleFullWidthWithShiftSpace,
+               "Section 46a: Fresh default ToggleFullWidthWithShiftSpace is false");
+
+        auto s46 = rt46.createSession();
+        Expect(s46 != nullptr, "Section 46: Session created");
+        if (s46) {
+            s46->activate();
+            BYTE plain46[256] = {};
+            BYTE shift46[256] = {};
+            shift46[VK_SHIFT] = 0x80;
+
+            // 46a. Default ToggleFullWidthWithShiftSpace == false:
+            //      - Idle Half-Width Shift+Space passes through without toggling Full-Width.
+            //      - Idle Full-Width Shift+Space emits U+3000 without toggling back to Half-Width.
+            auto defProbe = s46->handleVirtualKey(VK_SPACE, 0, shift46, false, true);
+            auto defKey = s46->handleVirtualKey(VK_SPACE, 0, shift46, false, false);
+            Expect(!defProbe.handled && !defKey.handled && !s46->isFullWidthMode(),
+                   "Section 46a: Default Shift+Space in Half-Width passes through without toggling Full-Width");
+            s46->setFullWidthMode(true);
+            auto fwSpaceProbe = s46->handleVirtualKey(VK_SPACE, 0, shift46, false, true);
+            auto fwSpaceKey = s46->handleVirtualKey(VK_SPACE, 0, shift46, false, false);
+            Expect(fwSpaceProbe.handled && fwSpaceKey.handled && fwSpaceKey.committedText == L"\u3000" &&
+                       s46->isFullWidthMode(),
+                   "Section 46a: Default Shift+Space in Full-Width emits U+3000 without toggling off Full-Width");
+            s46->setFullWidthMode(false);
+
+            // 46b. Opt-in ToggleFullWidthWithShiftSpace == true:
+            //      - Standalone Shift+Space toggles ON/OFF.
+            //      - Held-Shift rollover (Shift down -> 'I' -> Space while Shift held) does NOT toggle.
+            //      - Auto-repeat Shift down does NOT clear m_shiftUsedDuringHold.
+            //      - Fresh Shift down (isAutoRepeat=false) + Space toggles cleanly again.
+            writePlist46(false, false, true);
+            rt46.checkAndReloadConfigIfNeeded(true);
+            Expect(rt46.appearanceSettings().toggleFullWidthWithShiftSpace,
+                   "Section 46b: Opt-in ToggleFullWidthWithShiftSpace reloads true");
+
+            s46->handleVirtualKey(VK_SHIFT, 0, shift46, false, true, false);
+            auto optToggleOn = s46->handleVirtualKey(VK_SPACE, 0, shift46, false, false, false);
+            Expect(optToggleOn.handled && s46->isFullWidthMode(),
+                   "Section 46b: Standalone opt-in Shift+Space toggles Full-Width ON");
+            s46->handleVirtualKey(VK_SHIFT, 0, plain46, true, true, false);
+
+            s46->handleVirtualKey(VK_SHIFT, 0, shift46, false, true, false);
+            auto optToggleOff = s46->handleVirtualKey(VK_SPACE, 0, shift46, false, false, false);
+            Expect(optToggleOff.handled && !s46->isFullWidthMode(),
+                   "Section 46b: Standalone opt-in Shift+Space toggles Full-Width OFF");
+            s46->handleVirtualKey(VK_SHIFT, 0, plain46, true, true, false);
+
+            // Held-Shift rollover: Shift down -> 'I' -> Shift auto-repeat -> Space -> must NOT toggle Full-Width!
+            s46->handleVirtualKey(VK_SHIFT, 0, shift46, false, true, false);
+            s46->handleVirtualKey('I', 0, shift46, false, true, false);
+            s46->handleVirtualKey('I', 0, shift46, false, false, false);
+            s46->handleVirtualKey(VK_SHIFT, 0, shift46, false, true, true); // auto-repeat must NOT clear rollover flag
+            Expect(s46->wasShiftHoldUsedForModifier(),
+                   "Section 46b: Auto-repeat VK_SHIFT preserves wasShiftHoldUsedForModifier()");
+            auto rolloverProbe = s46->handleVirtualKey(VK_SPACE, 0, shift46, false, true, false);
+            auto rolloverKey = s46->handleVirtualKey(VK_SPACE, 0, shift46, false, false, false);
+            Expect(!rolloverProbe.handled && !rolloverKey.handled && !s46->isFullWidthMode(),
+                   "Section 46b: Held-Shift rollover (Shift+I then Space) does NOT toggle Full-Width even when opted in");
+            // Release Shift and press fresh Shift+Space -> toggles cleanly again!
+            s46->handleVirtualKey(VK_SHIFT, 0, plain46, true, true, false);
+            s46->handleVirtualKey(VK_SHIFT, 0, shift46, false, true, false);
+            auto freshToggle = s46->handleVirtualKey(VK_SPACE, 0, shift46, false, false, false);
+            Expect(freshToggle.handled && s46->isFullWidthMode(),
+                   "Section 46b: Fresh Shift+Space after rollover toggles Full-Width ON");
+            s46->setFullWidthMode(false);
+            s46->handleVirtualKey(VK_SHIFT, 0, plain46, true, true, false);
+
+            // 46b-2. Overlapping Left/Right Shift holds (both VK_LSHIFT/VK_RSHIFT and Win32 VK_SHIFT scanCode 0x2A/0x36):
+            //        (1) LShift down -> 'I' -> RShift down -> Space must NOT toggle Full-Width.
+            //        (2) Releasing LShift while RShift remains held -> Space must STILL NOT toggle Full-Width.
+            //        (3) Only after BOTH Shift keys are released does a fresh Shift+Space toggle cleanly.
+            for (int mode = 0; mode < 2; ++mode) {
+                const UINT lVk = (mode == 0) ? VK_LSHIFT : VK_SHIFT;
+                const UINT rVk = (mode == 0) ? VK_RSHIFT : VK_SHIFT;
+                const UINT lSc = (mode == 0) ? 0u : 0x2Au;
+                const UINT rSc = (mode == 0) ? 0u : 0x36u;
+                const std::string tag = (mode == 0) ? "VK_LSHIFT/VK_RSHIFT" : "VK_SHIFT scanCode 0x2A/0x36";
+
+                BYTE lOnly[256] = {};
+                lOnly[VK_SHIFT] = 0x80;
+                lOnly[VK_LSHIFT] = 0x80;
+                BYTE bothShift[256] = {};
+                bothShift[VK_SHIFT] = 0x80;
+                bothShift[VK_LSHIFT] = 0x80;
+                bothShift[VK_RSHIFT] = 0x80;
+                BYTE rOnly[256] = {};
+                rOnly[VK_SHIFT] = 0x80;
+                rOnly[VK_RSHIFT] = 0x80;
+
+                s46->setFullWidthMode(false);
+                s46->handleVirtualKey(lVk, lSc, lOnly, false, true, false);
+                s46->handleVirtualKey('I', 0, lOnly, false, true, false);
+                s46->handleVirtualKey('I', 0, lOnly, false, false, false);
+                s46->handleVirtualKey(rVk, rSc, bothShift, false, true, false);
+                Expect(s46->wasShiftHoldUsedForModifier(),
+                       "Section 46b-2 (" + tag + "): Pressing RShift while LShift held preserves modifier-use state");
+                auto spBothProbe = s46->handleVirtualKey(VK_SPACE, 0, bothShift, false, true, false);
+                auto spBothExec = s46->handleVirtualKey(VK_SPACE, 0, bothShift, false, false, false);
+                Expect(!spBothProbe.handled && !spBothExec.handled && !s46->isFullWidthMode(),
+                       "Section 46b-2 (" + tag + "): Space after LShift+'I'+RShift does NOT toggle Full-Width");
+
+                // Release LShift while RShift remains held -> must NOT clear modifier-use state or toggle Chi/Eng!
+                auto lUpTest = s46->handleVirtualKey(lVk, lSc, rOnly, true, true, false);
+                auto lUpExec = s46->handleVirtualKey(lVk, lSc, rOnly, true, false, false);
+                Expect(!lUpTest.handled && !lUpExec.handled && !s46->isAlphanumericMode() &&
+                           s46->wasShiftHoldUsedForModifier(),
+                       "Section 46b-2 (" + tag + "): Releasing LShift while RShift remains held keeps modifier-use active");
+                auto spROnlyProbe = s46->handleVirtualKey(VK_SPACE, 0, rOnly, false, true, false);
+                auto spROnlyExec = s46->handleVirtualKey(VK_SPACE, 0, rOnly, false, false, false);
+                Expect(!spROnlyProbe.handled && !spROnlyExec.handled && !s46->isFullWidthMode(),
+                       "Section 46b-2 (" + tag + "): Space while RShift remains held after LShift release does NOT toggle Full-Width");
+
+                // Release RShift -> now both Shift keys are up, so fresh LShift+Space toggles cleanly!
+                s46->handleVirtualKey(rVk, rSc, plain46, true, true, false);
+                Expect(!s46->wasShiftHoldUsedForModifier(),
+                       "Section 46b-2 (" + tag + "): Releasing final Shift clears modifier-use state");
+                s46->handleVirtualKey(lVk, lSc, lOnly, false, true, false);
+                auto spFresh = s46->handleVirtualKey(VK_SPACE, 0, lOnly, false, false, false);
+                Expect(spFresh.handled && s46->isFullWidthMode(),
+                       "Section 46b-2 (" + tag + "): Fresh Shift+Space after both Shift keys released toggles Full-Width ON");
+                s46->setFullWidthMode(false);
+                s46->handleVirtualKey(lVk, lSc, plain46, true, true, false);
+            }
+
+            // 46c. Caps Lock + Shift 2x2 Trap Guard (IgnoreShift=false, CapsLockAlpha=false):
+            //      - Under Caps Lock ON in Chinese mode, bare Shift tap must NOT silently flip Chinese -> English.
+            //      - Turning Caps Lock OFF immediately restores Chinese composition.
+            //      - Under Caps Lock ON when ALREADY in English mode, bare Shift tap CAN still clear English -> Chinese.
+            BYTE capsOn[256] = {};
+            capsOn[VK_CAPITAL] = 0x01;
+            BYTE capsAndShift[256] = {};
+            capsAndShift[VK_CAPITAL] = 0x01;
+            capsAndShift[VK_SHIFT] = 0x80;
+
+            Expect(!s46->isAlphanumericMode(), "Section 46c: Starts in Chinese mode");
+            s46->handleVirtualKey(VK_SHIFT, 0, capsAndShift, false, true, false);
+            auto tapUpTest = s46->handleVirtualKey(VK_SHIFT, 0, capsOn, true, true, false);
+            auto tapUpExec = s46->handleVirtualKey(VK_SHIFT, 0, capsOn, true, false, false);
+            Expect(!tapUpTest.handled && !tapUpExec.handled && !s46->isAlphanumericMode(),
+                   "Section 46c: Bare Shift tap under Caps Lock does NOT silently arm hidden English latch");
+
+            // Turning Caps Lock OFF immediately composes Chinese ("ngo" -> 我)
+            KeyKeyStepResult chineseAfterCaps = {};
+            for (UINT vk : {UINT('N'), UINT('G'), UINT('O')}) {
+                chineseAfterCaps = s46->handleVirtualKey(vk, 0, plain46, false, false, false);
+            }
+            bool hasWo46 = std::find(chineseAfterCaps.allCandidates.begin(),
+                                     chineseAfterCaps.allCandidates.end(),
+                                     L"\u6211") != chineseAfterCaps.allCandidates.end();
+            Expect(chineseAfterCaps.handled && chineseAfterCaps.candidateVisible && hasWo46,
+                   "Section 46c: Turning Caps Lock OFF immediately restores Chinese composition");
+            s46->handleVirtualKey(VK_ESCAPE, 0, plain46, false, false, false);
+
+            // If already in English mode under Caps Lock, bare Shift tap is still allowed to clear English -> Chinese!
+            s46->setAlphanumericMode(true);
+            Expect(s46->isAlphanumericMode(), "Section 46c: Set English mode explicitly");
+            s46->handleVirtualKey(VK_SHIFT, 0, capsAndShift, false, true, false);
+            auto clearTest = s46->handleVirtualKey(VK_SHIFT, 0, capsOn, true, true, false);
+            auto clearExec = s46->handleVirtualKey(VK_SHIFT, 0, capsOn, true, false, false);
+            Expect(clearTest.handled && clearExec.handled && !s46->isAlphanumericMode(),
+                   "Section 46c: Bare Shift tap under Caps Lock still clears existing English latch back to Chinese");
+
+            // 46d. VK_CAPITAL with !capsLockAlphanumeric signals stateChanged with full snapshot preserved
+            //      (never returning empty composingText that would wipe inline preedit if applied).
+            s46->handleVirtualKey('N', 0, plain46, false, false, false);
+            s46->handleVirtualKey('G', 0, plain46, false, false, false);
+            auto capNotify = s46->handleVirtualKey(VK_CAPITAL, 0, capsOn, false, false, false);
+            Expect(!capNotify.handled && capNotify.stateChanged && s46->isComposing() &&
+                       capNotify.composingText == L"ng" && capNotify.candidateVisible && !capNotify.candidates.empty(),
+                   "Section 46d: VK_CAPITAL in default mode sets stateChanged while preserving composingText & candidates snapshot");
+            s46->clearComposition();
+
+            // 46e. Shift-hold rollover tracking stays active independently of IgnoreShiftToggle & CapsLockAlphanumeric.
+            for (const bool capsMode : {false, true}) {
+                writePlist46(true, capsMode, true);
+                rt46.checkAndReloadConfigIfNeeded(true);
+                s46->setFullWidthMode(false);
+                s46->handleVirtualKey(VK_SHIFT, 0, shift46, false, true, false);
+                s46->handleVirtualKey('I', 0, shift46, false, true, false);
+                s46->handleVirtualKey('I', 0, shift46, false, false, false);
+                Expect(s46->wasShiftHoldUsedForModifier(),
+                       std::string("Section 46e (capsAlpha=") + (capsMode ? "true" : "false") +
+                       "): Shift-hold modifier tracking active even when IgnoreShiftToggle=true");
+                auto rProbe = s46->handleVirtualKey(VK_SPACE, 0, shift46, false, true, false);
+                auto rExec = s46->handleVirtualKey(VK_SPACE, 0, shift46, false, false, false);
+                Expect(!rProbe.handled && !rExec.handled && !s46->isFullWidthMode(),
+                       std::string("Section 46e (capsAlpha=") + (capsMode ? "true" : "false") +
+                       "): Held-Shift rollover (Shift+I then Space) does NOT toggle Full-Width");
+                s46->handleVirtualKey(VK_SHIFT, 0, plain46, true, true, false);
+            }
+
+            s46->deactivate();
+        }
+        std::filesystem::remove_all(u46, ec);
     }
 
     std::filesystem::remove_all(tempUser, ec);

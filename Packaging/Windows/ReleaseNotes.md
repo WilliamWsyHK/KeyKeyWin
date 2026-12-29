@@ -1,43 +1,30 @@
-## KeyKey for Windows 11 v1.1.1
+## KeyKey for Windows 11 v1.1.2
 
 本版本以繁體中文與英文雙語發佈版本說明。
 KeyKey for Windows 11 publishes bilingual Traditional Chinese and English release notes.
 
 ### 繁體中文
 
-- **徹底修正中文候選視窗偶發消失與輸入法狀態鎖死問題：**
-  - **即時組字表格前綴補全與無效鍵防護（鬆馳耶魯 `RelaxHK`、新耶魯 `NewYale` 及啟用即時組字之 `.cin` 表格）：** 輸入多字母粵語讀音的中間前綴空缺（例如 `che` -> `cheu` -> `cheun` -> `cheung`「長」、`je` -> `jeu` -> `jeun` -> `jeung`「章」）時即時顯示最短匹配候選，不再中途閃失；誤按無對應字根的字母（例如 `RelaxHK` 中空閒誤按 `i`/`q`/`r`/`v`/`z`，或於候選窗開啟時誤按無效延伸鍵如 `ngo` + `q`）將即時響鈴拒收並保留原候選窗，杜絕靜默吞字達 20 鍵的死鎖現象。
-  - **Windows 11 TSF 與跨程序視窗穩定性強化：**
-    - 於單一 TSF Context 瀏覽器分頁（Chromium／Electron）中，無論選取範圍是否變動皆以零鎖定 `OnEndEdit` 即時刷新 `InputScope`，徹底消除由密碼欄切回空白一般文字欄時的殘留鎖死，並於唯讀回呼偵測密碼欄時非同步清除預編輯字元。
-    - 當宿主暫時拒絕同步編輯鎖（`TF_S_ASYNC`）時立即於 UI 執行緒顯示並更新候選視窗，同時於使用者按 `Esc`／`Backspace` 取消時即時失效排隊中的舊編輯回呼。
-    - 僅於無介面模式（`TF_TMF_UIELEMENTENABLEDONLY`）採納 `BeginUIElement` 隱藏旗標（完整保留 `ITfUIElement::Show` 契約），避免第三方遊戲覆蓋層或遠端桌面掛鉤劫持桌面候選視窗。
-    - 於 `ITfKeyEventSink::OnSetFocus(TRUE)` 對稱恢復進行中的候選窗與浮動組字窗、跨螢幕移動視窗時驗證游標座標所屬顯示器、忽略停用或唯讀輸入欄（`KEYBOARD_DISABLED`／`TF_SD_READONLY`）的異常 `OPENCLOSE=0`／`INPUTMODE_CONVERSION` 切換（同時完整保留工作列「中／英」按鈕切換）、於 `OnCompositionTerminated` 直接寫出尚未沖刷的非同步送出文字，並自 `KeyKeyTSF64.dll` 完全移除 `AttachThreadInput` 匯入以杜絕 Windows Defender `Wacatac.B!ml` 誤判隔離及 64 位元 COM `CLSID` 遺失。
-    - 解除 `KeyKeyUIHost` 300 毫秒前景監控對 `ApplicationFrameWindow` 的單一視窗類別限制、加入冷啟動短輪詢等待，並延長熱更新系統匣代理釋放等待。
-- **系統級原子檔案寫入（SSOT）與 SQLite／混合輸入核心強化：**
-  - 統一 Rust（`atomic_io.rs`）與 C#（`PlistStore.WriteTextAtomic`）所有設定檔、自訂 `.cin`、`.klm`、詞庫匯出與重載標記之原子寫入流程，防止並發讀取到半寫入檔案。
-  - 修正 SQLite 延遲寫入佇列於超限前先合併同鍵計數並於淘汰後對齊快取、以儲存戳記夾持唯讀世代驗證，以及「混合輸入」簡體輸出（TC2SC）與穿過按鍵後的二元語境及數字標點狀態重置。
-- **升級方式：** 已安裝舊版本的用戶可透過浮動語言列齒輪圖示的 **「檢查更新...」**（或 **「偏好設定 -> 關於 -> 檢查更新」**）一鍵升級，或直接執行 `KeyKeyWin-Setup-1.1.1.exe`（完整保留 `%APPDATA%\KeyKey` 個人詞庫與設定）。
+- **徹底消除 Caps Lock 隱形英文狀態、Caps Lock + Shift 雙重切換陷阱與 Shift + 空白鍵誤觸全形問題：**
+  - **浮動語言列與工作列圖示即時顯示大寫鎖定 `[ A ]`：** 當未啟用「使用 Caps Lock 切換中／英文」且鍵盤開啟 Caps Lock 時，浮動語言列（標準與迷你模式）與系統工作列圖示會即時由高亮 `[ 中 ]` 切換為中性 `[ A ]`（並於切換視窗、密碼欄或跨應用程式焦點恢復時自動對齊），不再錯誤顯示 `[ 中 ]` 讓使用者誤以為中文選字視窗消失；點擊 `[ A ]` 時亦不會陷入 `[ A ] <-> [ 英 ]` 英文死循環，而是顯示清楚提示引導按鍵盤 Caps Lock 恢復中文輸入。
+  - **消除 Caps Lock + Shift 2x2 英文模式陷阱：** 當啟用「使用 Shift 鍵切換中／英文」且 Caps Lock 已開啟時，單按 Shift 不會於 Caps Lock 底下暗中將模式翻轉為「英」，確保關閉 Caps Lock 後立即回到中文輸入（若原本處於 `[ 英 ]` + Caps Lock，單按 Shift 仍可清除英文鎖定）。
+  - **「使用 Shift + 空白鍵切換全形／半形」改為預設停用（可選啟用）並加入按住 Shift 連打防護：** 於「偏好設定 -> 一般」新增「使用 Shift + 空白鍵切換全形／半形」勾選項（預設停用，右鍵選單與浮動列「半／全」按鈕隨時可用），避免打字時 `Shift + I -> Space` 誤吞空白鍵並意外切入全形英數；即使手動啟用該快速鍵，同一輪按住 Shift 鍵輸入字母後緊接按空白鍵亦不會誤觸全形切換。
+- **升級方式：** 已安裝舊版本的用戶可透過浮動語言列齒輪圖示的 **「檢查更新...」**（或 **「偏好設定 -> 關於 -> 檢查更新」**）一鍵升級，或直接執行 `KeyKeyWin-Setup-1.1.2.exe`（完整保留 `%APPDATA%\KeyKey` 個人詞庫與設定）。
 
 ### English
 
-- **Comprehensive Fix for Intermittent Chinese Candidate Window Disappearance & Mode Lockouts:**
-  - **Live `.cin` Prefix-Gap Continuity & Dead-Key Guard (`RelaxHK`, `NewYale`, and `ComposeWhileTyping` tables):** Intermediate phonetic prefixes with zero exact entries (such as `che` -> `cheu` -> `cheun` -> `cheung` and `je` -> `jeu` -> `jeun` -> `jeung`) now surface shortest-key prefix completions instead of closing the candidate window mid-word; pressing invalid non-prefix keys (idle `i`/`q`/`r`/`v`/`z` in `RelaxHK` or dead extensions like `ngo` + `q`) beeps in place while preserving any open candidate panel instead of silently swallowing up to 20 keys.
-  - **Windows 11 TSF & Multi-Process UIHost Hardening:**
-    - Refreshes `GUID_PROP_INPUTSCOPE` zero-lock on every non-own `OnEndEdit` (even when `selChanged == FALSE` on empty-to-empty Chromium tab switches), and scrubs preedit text via asynchronous `EndComposition` when password scope is detected inside a read-only callback.
-    - Presents `CandidateWindow` synchronously when hosts defer edits (`TF_S_ASYNC`) while keeping generation-checked callback refinement and immediately cancelling queued edits on explicit `Esc`/`Backspace`.
-    - Restricts `BeginUIElement` `*pbShow = FALSE` suppression strictly to `TF_TMF_UIELEMENTENABLEDONLY` hosts (preserving explicit `ITfUIElement::Show` calls) so third-party desktop overlays or RDP hooks cannot hide desktop candidate windows.
-    - Symmetrically restores active composition popups in `ITfKeyEventSink::OnSetFocus(TRUE)`, validates multi-monitor stale caret rects in `fallbackCaretRect()`, ignores transient `OPENCLOSE = 0` / `INPUTMODE_CONVERSION` flips on disabled or read-only contexts (`KEYBOARD_DISABLED` / `TF_SD_READONLY`, preserving Taskbar `中`/`英` toggles), flushes `m_pendingCommitText` inside `OnCompositionTerminated`, removes `AttachThreadInput` completely from `KeyKeyTSF64.dll` (matching `KeyKeyTSF32.dll` to prevent Windows Defender `Wacatac.B!ml` false positives and 64-bit COM `CLSID` quarantine), removes the `ApplicationFrameWindow`-only child-PID gate in `KeyKeyUIHost`, polls briefly on cold `KeyKeyUIHost.exe` spawn, and settles shell tray COM proxies during hot-swap upgrades.
-- **Unified Atomic Persistence SSOT & SQLite / BlendedMixed Core Hardening:**
-  - Centralizes all durable Rust (`atomic_io.rs`) and C# (`PlistStore.WriteTextAtomic`) writes (`*.plist`, `.cin`, `.klm`, phrase exports, and `.keykey_reload_gen`) through extension-preserving sibling temp files and retry-bounded atomic replacement.
-  - Coalesces SQLite dirty retry queues by key before eviction with post-eviction cache reconciliation, brackets local storage-stamp certification with read-only epoch validation, preserves unfiltered Traditional bigram context under TC2SC while invalidating stale context across passthrough input, and resets post-digit punctuation state on direct/repeat commits.
-- **Upgrade Path:** Upgrade via **Floating Bar gear -> Check for Updates...** (or **Preferences -> About -> Check for Updates**) or run `KeyKeyWin-Setup-1.1.1.exe` directly while preserving `%APPDATA%\KeyKey` user data.
+- **Eliminate Stealth Caps Lock English State, Caps Lock + Shift 2x2 Trap & Accidental Shift + Space Full-Width Triggers:**
+  - **Honest `[ A ]` Caps Lock Indicator on Floating Bar & Taskbar:** When "Caps Lock toggles Chinese / English" is OFF and hardware Caps Lock is active, both the Floating Bar (Normal and Mini Mode) and Taskbar tray badge immediately switch from highlighted `[ 中 ]` to neutral `[ A ]` (reconciling across focus changes, password fields, and cross-app toggles) instead of falsely displaying `[ 中 ]` while Chinese composition is paused. Clicking `[ A ]` clears any underlying English latch and displays a clear tooltip instead of looping between `[ A ]` and `[ 英 ]` (with zero synthetic key injection).
+  - **Break the Caps Lock + Shift 2x2 Trap:** When "Shift toggles Chinese / English" is enabled and Caps Lock is ON in Chinese mode, a bare Shift tap no longer silently flips the underlying mode into English underneath Caps Lock, so turning Caps Lock OFF immediately returns to Chinese (while tapping Shift from `[ 英 ]` + Caps Lock still clears the English latch).
+  - **Opt-In `Shift + Space` Full-Width Toggle (Default OFF) + Modifier-Hold Rollover Guard:** Adds **"Shift + Space toggles Full / Half Width"** (`ToggleFullWidthWithShiftSpace`, default `false`) in **Preferences -> General**, dynamically registering the TSF preserved key and showing `(Shift+Space)` in the popup menu only when enabled. Even when enabled, pressing `Space` during the same `Shift` hold after typing a shifted character (such as `Shift + I -> Space`) inserts a normal space instead of hijacking into Full-Width mode.
+- **Upgrade Path:** Upgrade via **Floating Bar gear -> Check for Updates...** (or **Preferences -> About -> Check for Updates**) or run `KeyKeyWin-Setup-1.1.2.exe` directly while preserving `%APPDATA%\KeyKey` user data.
 
 ### 下載與校驗 / Downloads & Checksums
 
-- **安裝及一鍵升級程式 / Recommended Installer & Upgrader:** `KeyKeyWin-Setup-1.1.1.exe` (Windows 11 x64 + WOW64)
-- **免安裝便攜版 / Portable Archive:** `KeyKeyWin-Portable-1.1.1-win11.zip`
+- **安裝及一鍵升級程式 / Recommended Installer & Upgrader:** `KeyKeyWin-Setup-1.1.2.exe` (Windows 11 x64 + WOW64)
+- **免安裝便攜版 / Portable Archive:** `KeyKeyWin-Portable-1.1.2-win11.zip`
 - **SHA-256 校驗碼 / Checksums:** `SHA256SUMS.txt`
 
 KeyKeyWin created by Keith Li, follow me on [LinkedIn](https://www.linkedin.com/in/keithlihk/) or [keithli.com](https://keithli.com/). MIT License.
 
-**Full Changelog**: https://github.com/keithligh/KeyKeyWin/compare/v1.1.0...v1.1.1
+**Full Changelog**: https://github.com/keithligh/KeyKeyWin/compare/v1.1.1...v1.1.2

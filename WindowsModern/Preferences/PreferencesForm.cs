@@ -66,6 +66,7 @@ namespace KeyKeyPreferences
         private CheckBox _chkShiftToggle;
         private CheckBox _chkShiftCommitRawAscii;
         private CheckBox _chkCapsLockAlpha;
+        private CheckBox _chkShiftSpaceFullWidth;
         private bool _syncingShiftToggle;
         private CheckBox _chkCtrlBackslash;
         private CheckBox _chkSimplified;
@@ -1795,11 +1796,12 @@ namespace KeyKeyPreferences
                 Dock = DockStyle.Fill,
                 AutoSize = true,
                 ColumnCount = 2,
-                RowCount = 4,
+                RowCount = 5,
                 Margin = SPad(0, 2, 0, 0)
             });
             toggleGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
             toggleGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
+            toggleGrid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             toggleGrid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             toggleGrid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             toggleGrid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -1874,6 +1876,7 @@ namespace KeyKeyPreferences
                     _syncingShiftToggle = false;
                 }
             };
+            _chkShiftSpaceFullWidth = new CheckBox { Text = T("使用 Shift + 空白鍵切換全形／半形", "使用 Shift + 空格键切换全角／半角", "Shift + Space toggles Full / Half Width"), AutoSize = true, Margin = SPad(2, 2, 2, 2) };
             _chkCtrlBackslash = new CheckBox { Text = T("使用 Ctrl + \\ 切換輸入法", "使用 Ctrl + \\ 切换输入法", "Ctrl + \\ switches Input Method"), AutoSize = true, Margin = SPad(2, 2, 8, 2) };
             _chkShowNotify = new CheckBox { Text = T("切換模式時顯示提示視窗", "切换模式时显示提示窗口", "Show mode-switch notify window"), AutoSize = true, Margin = SPad(2, 2, 2, 2) };
             _chkAssociatedPhrase = new CheckBox { Text = T("啟用聯想詞", "启用联想词", "Enable Associated Phrases"), AutoSize = true, Margin = SPad(2, 2, 8, 2) };
@@ -1903,10 +1906,12 @@ namespace KeyKeyPreferences
             toggleGrid.Controls.Add(_chkCapsLockAlpha, 1, 0);
             toggleGrid.Controls.Add(_chkShiftCommitRawAscii, 0, 1);
             toggleGrid.SetColumnSpan(_chkShiftCommitRawAscii, 2);
-            toggleGrid.Controls.Add(_chkCtrlBackslash, 0, 2);
-            toggleGrid.Controls.Add(_chkShowNotify, 1, 2);
-            toggleGrid.Controls.Add(_chkAssociatedPhrase, 0, 3);
-            toggleGrid.Controls.Add(_chkSimplified, 1, 3);
+            toggleGrid.Controls.Add(_chkShiftSpaceFullWidth, 0, 2);
+            toggleGrid.SetColumnSpan(_chkShiftSpaceFullWidth, 2);
+            toggleGrid.Controls.Add(_chkCtrlBackslash, 0, 3);
+            toggleGrid.Controls.Add(_chkShowNotify, 1, 3);
+            toggleGrid.Controls.Add(_chkAssociatedPhrase, 0, 4);
+            toggleGrid.Controls.Add(_chkSimplified, 1, 4);
             AddRow(basicGrid, null, toggleGrid);
 
             _cmbAssociatedPhraseMode = CreateAssociatedPhraseModeCombo();
@@ -5148,7 +5153,7 @@ namespace KeyKeyPreferences
             heroText.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             heroText.Controls.Add(new Label
             {
-                Text = "KeyKey  1.1.1",
+                Text = "KeyKey  1.1.2",
                 Font = F(13.5f, FontStyle.Bold),
                 ForeColor = Color.FromArgb(88, 28, 135),
                 AutoSize = true,
@@ -6563,6 +6568,10 @@ namespace KeyKeyPreferences
                 _chkShiftCommitRawAscii.Checked =
                     _chkShiftToggle.Checked && _generalDoc.GetBool("CommitRawAsciiOnShiftToggle", false);
             }
+            if (_chkShiftSpaceFullWidth != null)
+            {
+                _chkShiftSpaceFullWidth.Checked = _generalDoc.GetBool("ToggleFullWidthWithShiftSpace", false);
+            }
             _chkCtrlBackslash.Checked = _generalDoc.GetBool("ToggleInputMethodWithControlBackslash", true);
 
             var outFilters = _generalDoc.GetArray("ActivatedOutputFilters");
@@ -6829,6 +6838,9 @@ namespace KeyKeyPreferences
                 "CommitRawAsciiOnShiftToggle",
                 _chkShiftToggle.Checked && _chkShiftCommitRawAscii != null && _chkShiftCommitRawAscii.Checked);
             _generalDoc.SetBool("EnablesCapsLockAsAlphanumericModeToggle", _chkCapsLockAlpha.Checked);
+            _generalDoc.SetBool(
+                "ToggleFullWidthWithShiftSpace",
+                _chkShiftSpaceFullWidth != null && _chkShiftSpaceFullWidth.Checked);
             _generalDoc.SetBool("ToggleInputMethodWithControlBackslash", _chkCtrlBackslash.Checked);
             _generalDoc.SetString("OneKeyTriggerKey", SelectedComboKey(_cmbOneKeyTrigger, ""));
             _generalDoc.SetString("ChineseConverterToggleKey", SelectedComboKey(_cmbSimpToggleKey, ""));
@@ -9175,6 +9187,19 @@ namespace KeyKeyPreferences
         public bool IsCapsLockAlphaCheckedForTest()
         {
             return _chkCapsLockAlpha != null && _chkCapsLockAlpha.Checked;
+        }
+
+        public void SetShiftSpaceFullWidthForTest(bool enabled)
+        {
+            if (_chkShiftSpaceFullWidth != null)
+            {
+                _chkShiftSpaceFullWidth.Checked = enabled;
+            }
+        }
+
+        public bool IsShiftSpaceFullWidthCheckedForTest()
+        {
+            return _chkShiftSpaceFullWidth != null && _chkShiftSpaceFullWidth.Checked;
         }
 
         public bool TestAuthorCreditLinksForTest()

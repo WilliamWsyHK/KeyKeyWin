@@ -2612,19 +2612,16 @@ int main(int argc, char* argv[]) {
         r = s1->handleVirtualKey('C', 0, ctrlState, false, true);
         Expect(!r.handled, "Idle Ctrl+C passes through to host (eaten=FALSE)");
 
-        // Shift+Space toggles Full-width mode; idle Space then emits U+3000
+        // Fresh 1st-time user defaults: Shift+Space full-width toggle, Shift toggle, Ctrl+Alt+S, and Ctrl+Alt+G are disabled
+        // so idle Shift+Space and bare Shift / PyCharm Double-Shift pass straight through (*pfEaten = FALSE).
         BYTE shiftState[256] = {};
         shiftState[VK_SHIFT] = 0x80;
+        Expect(!rt.appearanceSettings().toggleFullWidthWithShiftSpace,
+               "Fresh 1st-time default disables Shift+Space full-width toggle");
         r = s1->handleVirtualKey(VK_SPACE, 0, shiftState, false, false);
-        Expect(r.handled && s1->isFullWidthMode(), "Shift+Space enables Full-Width mode");
-        r = s1->handleVirtualKey(VK_SPACE, 0, idleState, false, false);
-        Expect(r.handled && r.committedText == L"\u3000", "Full-Width idle Space emits U+3000");
-        // Toggle back to Half-width
-        s1->handleVirtualKey(VK_SPACE, 0, shiftState, false, false);
-        Expect(!s1->isFullWidthMode(), "Second Shift+Space restores Half-Width mode");
+        Expect(!r.handled && !s1->isFullWidthMode(),
+               "Default idle Shift+Space passes through without toggling Full-Width mode");
 
-        // Fresh 1st-time user defaults: Shift toggle, Ctrl+Alt+S, and Ctrl+Alt+G are disabled so
-        // bare Shift / PyCharm Double-Shift pass straight through (*pfEaten = FALSE) and stay Chinese.
         Expect(rt.appearanceSettings().ignoreShiftToggle &&
                rt.appearanceSettings().chineseConverterToggleKey.empty() &&
                rt.appearanceSettings().repeatLastCommitTextKey.empty(),
@@ -2638,18 +2635,25 @@ int main(int argc, char* argv[]) {
                    "Default Shift tap passes through for PyCharm Double-Shift without toggling English mode");
         }
 
-        // Opt into Shift toggle (`IgnoreShiftAsAlphanumericModeToggleKey = false`) and verify
-        // REAL TSF OnTestKeyDown -> OnTestKeyUp -> OnKeyUp gating:
-        // OnTestKeyDown(VK_SHIFT) returns handled=false (so OnKeyDown is NOT called), then
-        // OnTestKeyUp(VK_SHIFT) returns handled=true and OnKeyUp toggles Chinese -> English!
+        // Opt into Shift toggle (`IgnoreShiftAsAlphanumericModeToggleKey = false`) and Shift+Space full-width toggle
+        // (`ToggleFullWidthWithShiftSpace = true`) and verify real TSF gating + Full-Width toggle.
         {
             std::ofstream optShiftPlist(tempUser / "com.keykeywin.KeyKey.plist", std::ios::binary);
             optShiftPlist << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
                           << "<plist version=\"1.0\"><dict>\n"
                           << "  <key>IgnoreShiftAsAlphanumericModeToggleKey</key><string>false</string>\n"
+                          << "  <key>ToggleFullWidthWithShiftSpace</key><string>true</string>\n"
                           << "</dict></plist>\n";
         }
         rt.checkAndReloadConfigIfNeeded(true);
+        // Opt-in Shift+Space toggles Full-width mode; idle Space then emits U+3000
+        r = s1->handleVirtualKey(VK_SPACE, 0, shiftState, false, false);
+        Expect(r.handled && s1->isFullWidthMode(), "Opt-in Shift+Space enables Full-Width mode");
+        r = s1->handleVirtualKey(VK_SPACE, 0, idleState, false, false);
+        Expect(r.handled && r.committedText == L"\u3000", "Full-Width idle Space emits U+3000");
+        // Toggle back to Half-width
+        s1->handleVirtualKey(VK_SPACE, 0, shiftState, false, false);
+        Expect(!s1->isFullWidthMode(), "Second opt-in Shift+Space restores Half-Width mode");
         KeyKeyStepResult tDown = s1->handleVirtualKey(VK_SHIFT, 0, shiftState, false, true);
         Expect(!tDown.handled, "TSF OnTestKeyDown(VK_SHIFT) does not eat Shift keydown");
         KeyKeyStepResult tUp = s1->handleVirtualKey(VK_SHIFT, 0, idleState, true, true);
@@ -10216,6 +10220,7 @@ int main(int argc, char* argv[]) {
             plist27 << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
                        "<plist version=\"1.0\"><dict>\n"
                        "<key>PrimaryInputMethod</key><string>Generic-simplex-cin</string>\n"
+                       "<key>ToggleFullWidthWithShiftSpace</key><string>true</string>\n"
                        "<key>ActivatedAroundFilters</key><array><string>AssociatedPhrase</string></array>\n"
                        "</dict></plist>\n";
         }
@@ -11233,6 +11238,386 @@ int main(int argc, char* argv[]) {
             SetEnvironmentVariableW(L"KEYKEYWIN_USER_DIR", nullptr);
             std::filesystem::remove_all(u111, ec);
         }
+    }
+
+    // 30. v1.1.2 Honest Caps Lock [ A ] UI Indicator, Click-on-[ A ] Hint, Focus/Disabled
+    //     Reconciliation, Dynamic PopupMenu (Shift+Space), UiHostProtocol EOF Tail, and
+    //     OnPreservedKey(FullWidth) Opt-In & Rollover Guard.
+    {
+        std::filesystem::path u30 = tempUser / L"v112_capslock_ui_and_shiftspace";
+        std::filesystem::create_directories(u30, ec);
+        auto writePlist30 = [&](bool ignoreShift, bool capsAlpha, bool shiftSpaceFullWidth, bool miniMode = false) {
+            std::ofstream pl(u30 / L"com.keykeywin.KeyKey.plist", std::ios::binary | std::ios::trunc);
+            pl << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+               << "<plist version=\"1.0\"><dict>\n"
+               << "  <key>PrimaryInputMethod</key><string>Generic-Relaxhk-cin</string>\n"
+               << "  <key>IgnoreShiftAsAlphanumericModeToggleKey</key><string>" << (ignoreShift ? "true" : "false") << "</string>\n"
+               << "  <key>EnablesCapsLockAsAlphanumericModeToggle</key><string>" << (capsAlpha ? "true" : "false") << "</string>\n"
+               << "  <key>ToggleFullWidthWithShiftSpace</key><string>" << (shiftSpaceFullWidth ? "true" : "false") << "</string>\n"
+               << "  <key>ShouldShowFloatingBar</key><string>true</string>\n"
+               << "  <key>FloatingBarMiniMode</key><string>" << (miniMode ? "true" : "false") << "</string>\n"
+               << "</dict></plist>\n";
+        };
+        writePlist30(false, false, false, false);
+
+        BYTE savedKeys30[256] = {};
+        GetKeyboardState(savedKeys30);
+        BYTE cleanKeys30[256] = {};
+        SetKeyboardState(cleanKeys30);
+
+        SetEnvironmentVariableW(L"KEYKEYWIN_DATA_DIR", dataDir.c_str());
+        SetEnvironmentVariableW(L"KEYKEYWIN_USER_DIR", u30.c_str());
+        KeyKeyEngineRuntime::EvictSharedInstance();
+
+        MockThreadMgr tm30;
+        MockEditableTfContext ctx30;
+        MockSingleContextDocMgr doc30(&ctx30);
+        tm30.focusedDocMgr = &doc30;
+
+        auto* svc30 = new KeyKeyTextService();
+        HRESULT hrAct30 = svc30->ActivateEx(&tm30, 3001, 0);
+        Expect(SUCCEEDED(hrAct30), "Section 30: ActivateEx succeeded for v1.1.2 Caps Lock UI & Shift+Space suite");
+        svc30->setActiveProfileOverrideForTest(1);
+        svc30->floatingBarWindowMutableForTest().setForegroundOverrideForTest(1);
+        svc30->OnSetFocus(&doc30, nullptr);
+
+        // 30a. Caps Lock OFF in Chinese mode -> Tray badge is L"鬆", Floating Bar shows highlighted [ 中 ].
+        Expect(!svc30->isAlphanumericMode() && !svc30->isCapsLockUpperActive(),
+               "Section 30a: Starts in Chinese mode with Caps Lock OFF");
+        Expect(svc30->currentModeBadgeGlyph() == L"\u9B06",
+               "Section 30a: Relaxhk Chinese tray badge glyph is 鬆");
+        Expect(svc30->floatingBarWindowForTest().state().isCapsLockUpper == false &&
+                   svc30->floatingBarWindowForTest().segmentLabelForTest(FloatingBarPart::ChiEng) == L"\u4E2D" &&
+                   svc30->floatingBarWindowForTest().segmentActiveHighlightForTest(FloatingBarPart::ChiEng) == true,
+               "Section 30a: Normal Floating Bar displays highlighted [ 中 ] when Caps Lock is OFF");
+
+        Expect(!tm30.hasPreservedKey(GUID_KeyKeyPreservedKey_FullWidth),
+               "Section 30a: Default startup does NOT register GUID_KeyKeyPreservedKey_FullWidth");
+
+        // 30b. Toggle VK_CAPITAL ON -> eaten == FALSE, badge becomes L"A", Normal & Mini Bar rebuild to unhighlighted [ A ],
+        //      isAlphanumericMode() stays false, and TSF GUID_COMPARTMENT_KEYBOARD_OPENCLOSE stays 1.
+        BYTE capsKeys30[256] = {};
+        capsKeys30[VK_CAPITAL] = 0x01;
+        SetKeyboardState(capsKeys30);
+        BOOL capTestEaten = TRUE;
+        svc30->OnTestKeyDown(&ctx30, VK_CAPITAL, 0, &capTestEaten);
+        Expect(capTestEaten == FALSE, "Section 30b: VK_CAPITAL passes through (eaten == FALSE)");
+        Expect(svc30->isCapsLockUpperActive() && !svc30->isAlphanumericMode(),
+               "Section 30b: Caps Lock ON sets isCapsLockUpperActive() without mutating isAlphanumericMode()");
+        Expect(svc30->currentModeBadgeGlyph() == L"A" &&
+                   svc30->currentModeTooltip().find(L"Caps Lock") != std::wstring::npos,
+               "Section 30b: Tray badge displays L\"A\" with localized Caps Lock tooltip");
+        Expect(svc30->floatingBarWindowForTest().state().isCapsLockUpper == true &&
+                   svc30->floatingBarWindowForTest().segmentLabelForTest(FloatingBarPart::ChiEng) == L"A" &&
+                   svc30->floatingBarWindowForTest().segmentActiveHighlightForTest(FloatingBarPart::ChiEng) == false,
+               "Section 30b: Normal Floating Bar rebuilds immediately to neutral unhighlighted [ A ]");
+
+        // Verify on real msctf.dll (hermetic TF_TMAE_NOACTIVATETIP) that TSF GUID_COMPARTMENT_KEYBOARD_OPENCLOSE
+        // remains 1 under Caps Lock, asserting every setup HRESULT explicitly!
+        {
+            ITfThreadMgr* realTm30 = nullptr;
+            const HRESULT hrTm30 = CoCreateInstance(CLSID_TF_ThreadMgr, nullptr, CLSCTX_INPROC_SERVER,
+                                                    IID_ITfThreadMgr, reinterpret_cast<void**>(&realTm30));
+            Expect(SUCCEEDED(hrTm30) && realTm30 != nullptr,
+                   "Section 30b: Real msctf.dll CoCreateInstance(CLSID_TF_ThreadMgr) succeeded");
+            if (SUCCEEDED(hrTm30) && realTm30) {
+                TfClientId realTid30 = TF_CLIENTID_NULL;
+                const HRESULT hrActTm30 = ActivateRealThreadMgrHermetic(realTm30, &realTid30);
+                Expect(SUCCEEDED(hrActTm30),
+                       "Section 30b: ActivateRealThreadMgrHermetic succeeded for Caps Lock OPENCLOSE check");
+                if (SUCCEEDED(hrActTm30)) {
+                    auto* adapted30 = new RealMsctfThreadMgrAdapter(realTm30);
+                    auto* live30 = new KeyKeyTextService();
+                    const HRESULT hrSvc30 = live30->ActivateEx(adapted30, realTid30, 0);
+                    Expect(SUCCEEDED(hrSvc30),
+                           "Section 30b: KeyKeyTextService::ActivateEx succeeded on real msctf.dll");
+                    if (SUCCEEDED(hrSvc30)) {
+                        ITfCompartmentMgr* cm30 = nullptr;
+                        const HRESULT hrCm30 = realTm30->QueryInterface(IID_ITfCompartmentMgr, reinterpret_cast<void**>(&cm30));
+                        Expect(SUCCEEDED(hrCm30) && cm30 != nullptr,
+                               "Section 30b: QueryInterface(IID_ITfCompartmentMgr) succeeded");
+                        if (SUCCEEDED(hrCm30) && cm30) {
+                            MockEditableTfContext ctxReal30;
+                            MockSingleContextDocMgr docReal30(&ctxReal30);
+                            live30->OnSetFocus(&docReal30, nullptr);
+                            BOOL capRealEaten = TRUE;
+                            live30->OnTestKeyDown(&ctxReal30, VK_CAPITAL, 0, &capRealEaten);
+                            ITfCompartment* openComp30 = nullptr;
+                            VARIANT openCloseVal30;
+                            VariantInit(&openCloseVal30);
+                            bool gotOpenClose = SUCCEEDED(cm30->GetCompartment(GUID_COMPARTMENT_KEYBOARD_OPENCLOSE, &openComp30)) &&
+                                                openComp30 != nullptr &&
+                                                SUCCEEDED(openComp30->GetValue(&openCloseVal30));
+                            if (openComp30) openComp30->Release();
+                            Expect(gotOpenClose && openCloseVal30.vt == VT_I4 && openCloseVal30.lVal == 1 &&
+                                       live30->isCapsLockUpperActive() && !live30->isAlphanumericMode(),
+                                   "Section 30b: Real msctf.dll GUID_COMPARTMENT_KEYBOARD_OPENCLOSE remains 1 under Caps Lock");
+                            live30->OnSetFocus(nullptr, &docReal30);
+                            cm30->Release();
+                        }
+                        live30->Deactivate();
+                    }
+                    live30->Release();
+                    adapted30->Release();
+                    realTm30->Deactivate();
+                }
+                realTm30->Release();
+            }
+        }
+
+        // Mini Mode also shows [ A ] when Caps Lock is ON (Mini badge lives on FloatingBarPart::ChiEng).
+        svc30->toggleFloatingBarMiniModeFromUi();
+        Expect(svc30->isFloatingBarMiniMode() &&
+                   svc30->floatingBarWindowForTest().state().isCapsLockUpper == true &&
+                   svc30->floatingBarWindowForTest().segmentLabelForTest(FloatingBarPart::ChiEng) == L"A" &&
+                   svc30->floatingBarWindowForTest().segmentActiveHighlightForTest(FloatingBarPart::ChiEng) == false,
+               "Section 30b: Mini Floating Bar displays neutral unhighlighted [ A ] under Caps Lock");
+        svc30->toggleFloatingBarMiniModeFromUi(); // Back to Normal Mode
+
+        // 30c. Clicking FloatingBarPart::ChiEng while Caps Lock is ON must NOT flip Chinese -> English
+        //      and must show the localized Caps Lock hint tooltip (zero SendInput/keybd_event);
+        //      pressing VK_CAPITAL immediately dismisses that tooltip and reconciles back to [ 中 ].
+        svc30->floatingBarWindowMutableForTest().simulateClickPart(FloatingBarPart::ChiEng);
+        Expect(!svc30->isAlphanumericMode() && svc30->isCapsLockUpperActive(),
+               "Section 30c: Clicking [ A ] under Caps Lock keeps !isAlphanumericMode() (never arms hidden English latch)");
+        Expect(svc30->toolTipWindowForTest().isVisible() &&
+                   svc30->toolTipWindowForTest().lastMessageForTest().find(L"Caps Lock") != std::wstring::npos,
+               "Section 30c: Clicking [ A ] under Caps Lock displays visible localized Caps Lock release hint");
+        SetKeyboardState(cleanKeys30);
+        BOOL capDismissEaten = TRUE;
+        svc30->OnTestKeyDown(&ctx30, VK_CAPITAL, 0, &capDismissEaten);
+        Expect(capDismissEaten == FALSE &&
+                   !svc30->toolTipWindowForTest().isVisible() &&
+                   !svc30->isCapsLockUpperActive() &&
+                   svc30->floatingBarWindowForTest().segmentLabelForTest(FloatingBarPart::ChiEng) == L"\u4E2D",
+               "Section 30c: Pressing VK_CAPITAL immediately dismisses Caps Lock tooltip and restores [ 中 ]");
+        // Re-arm Caps Lock ON before Section 30d external focus-switch check.
+        SetKeyboardState(capsKeys30);
+        svc30->OnTestKeyDown(&ctx30, VK_CAPITAL, 0, &capDismissEaten);
+        Expect(svc30->isCapsLockUpperActive(), "Section 30c: Re-armed Caps Lock ON before Section 30d");
+
+        // 30d. External focus switch reconciliation: lose focus -> toggle VK_CAPITAL OFF -> regain focus -> [ 中 ] restored!
+        svc30->OnSetFocus(nullptr, &doc30);
+        SetKeyboardState(cleanKeys30);
+        svc30->OnSetFocus(&doc30, nullptr);
+        Expect(!svc30->isCapsLockUpperActive() &&
+                   svc30->currentModeBadgeGlyph() == L"\u9B06" &&
+                   svc30->floatingBarWindowForTest().segmentLabelForTest(FloatingBarPart::ChiEng) == L"\u4E2D" &&
+                   svc30->floatingBarWindowForTest().segmentActiveHighlightForTest(FloatingBarPart::ChiEng) == true,
+               "Section 30d: Returning focus after toggling Caps Lock OFF externally reconciles badge back to [ 中 ]");
+
+        // Disabled/password context: toggling Caps Lock inside KEYBOARD_DISABLED=1 reconciles on OnTestKeyUp / OnSetFocus!
+        VARIANT disOn30;
+        VariantInit(&disOn30);
+        disOn30.vt = VT_I4;
+        disOn30.lVal = 1;
+        ctx30.disabledComp.SetValue(3001, &disOn30);
+        SetKeyboardState(capsKeys30);
+        BOOL disEaten = TRUE;
+        svc30->OnTestKeyDown(&ctx30, VK_CAPITAL, 0, &disEaten);
+        Expect(disEaten == FALSE && svc30->isCapsLockUpperActive() &&
+                   svc30->floatingBarWindowForTest().segmentLabelForTest(FloatingBarPart::ChiEng) == L"A",
+               "Section 30d: Caps Lock toggled while focused in KEYBOARD_DISABLED/password context reconciles to [ A ]");
+        disOn30.lVal = 0;
+        ctx30.disabledComp.SetValue(3001, &disOn30);
+        SetKeyboardState(cleanKeys30);
+        svc30->OnTestKeyUp(&ctx30, VK_CAPITAL, 0, &disEaten);
+        Expect(!svc30->isCapsLockUpperActive() &&
+                   svc30->floatingBarWindowForTest().segmentLabelForTest(FloatingBarPart::ChiEng) == L"\u4E2D",
+               "Section 30d: OnTestKeyUp(VK_CAPITAL) reconciles badge back to [ 中 ]");
+
+        // 30d-2. Pressing VK_CAPITAL mid-Chinese-composition (both OnTestKeyDown and OnKeyDown) must
+        //        preserve inline preedit & CandidateWindow while updating the indicator to [ A ].
+        {
+            SetKeyboardState(cleanKeys30);
+            BOOL kEaten = FALSE;
+            for (WPARAM ch : {WPARAM('N'), WPARAM('G'), WPARAM('O')}) {
+                svc30->OnTestKeyDown(&ctx30, ch, 0, &kEaten);
+                svc30->OnKeyDown(&ctx30, ch, 0, &kEaten);
+            }
+            Expect(svc30->engineSessionForTest()->isComposing() &&
+                       ctx30.backend.currentComposingText == L"ngo" &&
+                       svc30->candidateWindowForTest().isVisible(),
+                   "Section 30d-2: Mid-composition preedit ('ngo') & CandidateWindow active before Caps Lock");
+            SetKeyboardState(capsKeys30);
+            BOOL capMidTest = TRUE;
+            BOOL capMidDown = TRUE;
+            svc30->OnTestKeyDown(&ctx30, VK_CAPITAL, 0, &capMidTest);
+            svc30->OnKeyDown(&ctx30, VK_CAPITAL, 0, &capMidDown);
+            Expect(capMidTest == FALSE && capMidDown == FALSE &&
+                       svc30->engineSessionForTest()->isComposing() &&
+                       ctx30.backend.currentComposingText == L"ngo" &&
+                       svc30->candidateWindowForTest().isVisible() &&
+                       svc30->isCapsLockUpperActive() &&
+                       svc30->floatingBarWindowForTest().segmentLabelForTest(FloatingBarPart::ChiEng) == L"A",
+                   "Section 30d-2: Mid-composition VK_CAPITAL preserves inline preedit & CandidateWindow while updating badge to [ A ]");
+            SetKeyboardState(cleanKeys30);
+            svc30->OnTestKeyUp(&ctx30, VK_CAPITAL, 0, &capMidTest);
+            svc30->OnKeyDown(&ctx30, VK_ESCAPE, 0, &kEaten);
+            svc30->OnKeyDown(&ctx30, VK_ESCAPE, 0, &kEaten);
+        }
+
+        // 30e. PopupMenuBuilder dynamically omits (Shift+Space) by default and appends it when opted in;
+        //      UiHostProtocol ShowFloatingBar EOF tail round-trips both booleans & falls back cleanly for legacy packets.
+        {
+            KeyKeyPopupMenuSnapshot snapOff = svc30->capturePopupMenuSnapshot();
+            Expect(!snapOff.toggleFullWidthWithShiftSpace,
+                   "Section 30e: Default captured popup menu snapshot has toggleFullWidthWithShiftSpace == false");
+            auto specsOff = BuildKeyKeyMenuSpecs(snapOff, true, false);
+            bool foundFwOff = false;
+            for (const auto& sp : specsOff) {
+                if (sp.id == kKeyKeyMenuIdToggleFullWidth) {
+                    foundFwOff = true;
+                    Expect(sp.text.find(L"Shift+Space") == std::wstring::npos,
+                           "Section 30e: Default popup menu omits (Shift+Space) hint");
+                }
+            }
+            Expect(foundFwOff, "Section 30e: Found Full-Width menu entry when Shift+Space disabled");
+
+            // Round-trip ShowFloatingBar v1.1.2 EOF tail (strictly after FloatingBarPunctTail)
+            FloatingBarState txBar = svc30->floatingBarWindowForTest().state();
+            txBar.isCapsLockUpper = true;
+            txBar.badgeGlyph = L"A";
+            KeyKeyPopupMenuSnapshot txMenu = snapOff;
+            txMenu.toggleFullWidthWithShiftSpace = true;
+
+            UiHostWireWriter wNew(UiHostCommand::ShowFloatingBar);
+            wNew.writeFloatingBarState(txBar);
+            wNew.writeMenuSnapshot(txMenu);
+            wNew.writeBool(txBar.punctKeyboardAvailable);
+            wNew.writeBool(txBar.punctKeyboardOpen);
+            wNew.writeBool(txBar.isCapsLockUpper);
+            wNew.writeBool(txMenu.toggleFullWidthWithShiftSpace);
+
+            UiHostWireReader rNew(wNew.bytes().data(), wNew.bytes().size());
+            UiHostCommand cmdNew = UiHostCommand::HideAll;
+            FloatingBarState rxBar;
+            KeyKeyPopupMenuSnapshot rxMenu;
+            Expect(rNew.readHeader(cmdNew) && cmdNew == UiHostCommand::ShowFloatingBar &&
+                       rNew.readFloatingBarState(rxBar) &&
+                       rNew.readMenuSnapshot(rxMenu) &&
+                       rNew.readFloatingBarPunctTail(rxBar, rxMenu.punctuationKeyboardAvailable, false) &&
+                       rNew.readFloatingBarCapsAndMenuTail(rxBar, rxMenu) &&
+                       rxBar.isCapsLockUpper == true &&
+                       rxMenu.toggleFullWidthWithShiftSpace == true,
+                   "Section 30e: UiHostProtocol ShowFloatingBar EOF tail round-trips isCapsLockUpper & toggleFullWidthWithShiftSpace");
+
+            // Legacy pre-reboot packet (no 2-byte EOF tail) safely falls back without failing parse!
+            UiHostWireWriter wOld(UiHostCommand::ShowFloatingBar);
+            wOld.writeFloatingBarState(txBar);
+            wOld.writeMenuSnapshot(txMenu);
+            wOld.writeBool(txBar.punctKeyboardAvailable);
+            wOld.writeBool(txBar.punctKeyboardOpen);
+
+            UiHostWireReader rOld(wOld.bytes().data(), wOld.bytes().size());
+            UiHostCommand cmdOld = UiHostCommand::HideAll;
+            FloatingBarState rxOldBar;
+            KeyKeyPopupMenuSnapshot rxOldMenu;
+            Expect(rOld.readHeader(cmdOld) && cmdOld == UiHostCommand::ShowFloatingBar &&
+                       rOld.readFloatingBarState(rxOldBar) &&
+                       rOld.readMenuSnapshot(rxOldMenu) &&
+                       rOld.readFloatingBarPunctTail(rxOldBar, rxOldMenu.punctuationKeyboardAvailable, false) &&
+                       rOld.readFloatingBarCapsAndMenuTail(rxOldBar, rxOldMenu) &&
+                       rxOldBar.isCapsLockUpper == true &&
+                       rxOldMenu.toggleFullWidthWithShiftSpace == false,
+                   "Section 30e: Legacy ShowFloatingBar packet without EOF tail falls back cleanly");
+
+            // Truncated 1-byte EOF tail must be rejected (never silently treated as absent legacy packet)!
+            UiHostWireWriter wTrunc(UiHostCommand::ShowFloatingBar);
+            wTrunc.writeFloatingBarState(txBar);
+            wTrunc.writeMenuSnapshot(txMenu);
+            wTrunc.writeBool(txBar.punctKeyboardAvailable);
+            wTrunc.writeBool(txBar.punctKeyboardOpen);
+            wTrunc.writeBool(txBar.isCapsLockUpper); // intentionally omit 2nd tail byte!
+
+            UiHostWireReader rTrunc(wTrunc.bytes().data(), wTrunc.bytes().size());
+            UiHostCommand cmdTrunc = UiHostCommand::HideAll;
+            FloatingBarState rxTruncBar;
+            KeyKeyPopupMenuSnapshot rxTruncMenu;
+            Expect(rTrunc.readHeader(cmdTrunc) && cmdTrunc == UiHostCommand::ShowFloatingBar &&
+                       rTrunc.readFloatingBarState(rxTruncBar) &&
+                       rTrunc.readMenuSnapshot(rxTruncMenu) &&
+                       rTrunc.readFloatingBarPunctTail(rxTruncBar, rxTruncMenu.punctuationKeyboardAvailable, false) &&
+                       !rTrunc.readFloatingBarCapsAndMenuTail(rxTruncBar, rxTruncMenu),
+                   "Section 30e: Truncated 1-byte ShowFloatingBar EOF tail is rejected cleanly");
+        }
+
+        // 30f. Default OnPreservedKey(GUID_KeyKeyPreservedKey_FullWidth) returns *pfEaten = FALSE;
+        //      after opting in, held-Shift rollover (Shift+'I' -> Space) is rejected while standalone Shift+Space toggles!
+        {
+            BOOL fwDefEaten = TRUE;
+            svc30->OnPreservedKey(&ctx30, GUID_KeyKeyPreservedKey_FullWidth, &fwDefEaten);
+            Expect(fwDefEaten == FALSE && !svc30->isFullWidthMode(),
+                   "Section 30f: Default OnPreservedKey(FullWidth) is disabled (*pfEaten == FALSE)");
+
+            // Opt into ToggleFullWidthWithShiftSpace = true and trigger live config reload via OnSetFocus
+            // (sleep past the 250ms unsignaled poll throttle in checkAndReloadConfigIfNeeded(false)).
+            writePlist30(false, false, true, false);
+            Sleep(280);
+            svc30->OnSetFocus(nullptr, &doc30);
+            svc30->OnSetFocus(&doc30, nullptr);
+
+            KeyKeyPopupMenuSnapshot snapOn = svc30->capturePopupMenuSnapshot();
+            Expect(snapOn.toggleFullWidthWithShiftSpace &&
+                       tm30.hasPreservedKey(GUID_KeyKeyPreservedKey_FullWidth),
+                   "Section 30f: Live reload enables toggleFullWidthWithShiftSpace & registers GUID_KeyKeyPreservedKey_FullWidth");
+            auto specsOn = BuildKeyKeyMenuSpecs(snapOn, true, false);
+            bool foundHintOn = false;
+            for (const auto& sp : specsOn) {
+                if (sp.id == kKeyKeyMenuIdToggleFullWidth && sp.text.find(L"(Shift+Space)") != std::wstring::npos) {
+                    foundHintOn = true;
+                }
+            }
+            Expect(foundHintOn, "Section 30f: Opt-in popup menu displays (Shift+Space) hint");
+
+            // Held-Shift rollover: Shift down -> 'I' -> OnPreservedKey(FullWidth) must NOT toggle!
+            BYTE shiftKeys30[256] = {};
+            shiftKeys30[VK_SHIFT] = 0x80;
+            SetKeyboardState(shiftKeys30);
+            BOOL dummyEaten = FALSE;
+            svc30->OnTestKeyDown(&ctx30, VK_SHIFT, 0, &dummyEaten);
+            svc30->OnTestKeyDown(&ctx30, 'I', 0, &dummyEaten);
+            BOOL rolloverPreservedEaten = TRUE;
+            svc30->OnPreservedKey(&ctx30, GUID_KeyKeyPreservedKey_FullWidth, &rolloverPreservedEaten);
+            Expect(rolloverPreservedEaten == FALSE && !svc30->isFullWidthMode(),
+                   "Section 30f: OnPreservedKey(FullWidth) rejects held-Shift rollover after Shift+I");
+
+            // Release Shift and press standalone Shift + OnPreservedKey(FullWidth) -> toggles ON!
+            SetKeyboardState(cleanKeys30);
+            svc30->OnTestKeyUp(&ctx30, VK_SHIFT, 0, &dummyEaten);
+            SetKeyboardState(shiftKeys30);
+            svc30->OnTestKeyDown(&ctx30, VK_SHIFT, 0, &dummyEaten);
+            BOOL standaloneEaten = FALSE;
+            svc30->OnPreservedKey(&ctx30, GUID_KeyKeyPreservedKey_FullWidth, &standaloneEaten);
+            Expect(standaloneEaten == TRUE && svc30->isFullWidthMode(),
+                   "Section 30f: Standalone opted-in OnPreservedKey(FullWidth) toggles Full-Width ON");
+            svc30->toggleFullWidthFromLangBar(); // Restore Half-Width
+            SetKeyboardState(cleanKeys30);
+            svc30->OnTestKeyUp(&ctx30, VK_SHIFT, 0, &dummyEaten);
+
+            // Verify rollover rejection ALSO holds when IgnoreShiftAsAlphanumericModeToggleKey=true (default Shift-off)!
+            writePlist30(true, false, true, false);
+            Sleep(280);
+            svc30->OnSetFocus(nullptr, &doc30);
+            svc30->OnSetFocus(&doc30, nullptr);
+            SetKeyboardState(shiftKeys30);
+            svc30->OnTestKeyDown(&ctx30, VK_SHIFT, 0, &dummyEaten);
+            svc30->OnTestKeyDown(&ctx30, 'I', 0, &dummyEaten);
+            BOOL rolloverIgnoreShiftEaten = TRUE;
+            svc30->OnPreservedKey(&ctx30, GUID_KeyKeyPreservedKey_FullWidth, &rolloverIgnoreShiftEaten);
+            Expect(rolloverIgnoreShiftEaten == FALSE && !svc30->isFullWidthMode(),
+                   "Section 30f: OnPreservedKey(FullWidth) rejects held-Shift rollover even with IgnoreShiftToggle=true");
+            SetKeyboardState(cleanKeys30);
+            svc30->OnTestKeyUp(&ctx30, VK_SHIFT, 0, &dummyEaten);
+        }
+
+        svc30->OnSetFocus(nullptr, &doc30);
+        svc30->Deactivate();
+        svc30->Release();
+        SetKeyboardState(savedKeys30);
+        SetEnvironmentVariableW(L"KEYKEYWIN_DATA_DIR", nullptr);
+        SetEnvironmentVariableW(L"KEYKEYWIN_USER_DIR", nullptr);
+        std::filesystem::remove_all(u30, ec);
     }
 
     KeyKeyEngineRuntime::EvictSharedInstance();

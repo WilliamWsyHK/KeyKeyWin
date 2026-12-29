@@ -697,8 +697,13 @@ void KeyKeyTextService::registerPreservedKeys() {
         return;
     }
 
-    TF_PRESERVEDKEY pkFullWidth = {VK_SPACE, TF_MOD_SHIFT};
-    keyMgr->PreserveKey(m_clientId, GUID_KeyKeyPreservedKey_FullWidth, &pkFullWidth, L"Full/Half Width", 15);
+    m_fullWidthPreservedKeyRegistered = false;
+    if (m_runtime && m_runtime->appearanceSettings().toggleFullWidthWithShiftSpace) {
+        TF_PRESERVEDKEY pkFullWidth = {VK_SPACE, TF_MOD_SHIFT};
+        if (SUCCEEDED(keyMgr->PreserveKey(m_clientId, GUID_KeyKeyPreservedKey_FullWidth, &pkFullWidth, L"Full/Half Width", 15))) {
+            m_fullWidthPreservedKeyRegistered = true;
+        }
+    }
 
     m_cyclePreservedKeyRegistered = false;
     if (!m_runtime || m_runtime->appearanceSettings().toggleInputMethodWithCtrlBackslash) {
@@ -757,12 +762,26 @@ void KeyKeyTextService::syncDynamicPreservedKeys() {
     }
     const UINT desiredVk = resolveDesiredSimpToggleVk();
     const bool wantCycle = !m_runtime || m_runtime->appearanceSettings().toggleInputMethodWithCtrlBackslash;
-    if (desiredVk == m_simpToggleVk && wantCycle == m_cyclePreservedKeyRegistered) {
+    const bool wantFullWidth = m_runtime && m_runtime->appearanceSettings().toggleFullWidthWithShiftSpace;
+    if (desiredVk == m_simpToggleVk &&
+        wantCycle == m_cyclePreservedKeyRegistered &&
+        wantFullWidth == m_fullWidthPreservedKeyRegistered) {
         return;
     }
     ITfKeystrokeMgr* keyMgr = nullptr;
     if (FAILED(m_threadMgr->QueryInterface(IID_ITfKeystrokeMgr, reinterpret_cast<void**>(&keyMgr))) || !keyMgr) {
         return;
+    }
+    if (wantFullWidth != m_fullWidthPreservedKeyRegistered) {
+        TF_PRESERVEDKEY pkFullWidth = {VK_SPACE, TF_MOD_SHIFT};
+        if (wantFullWidth) {
+            if (SUCCEEDED(keyMgr->PreserveKey(m_clientId, GUID_KeyKeyPreservedKey_FullWidth, &pkFullWidth, L"Full/Half Width", 15))) {
+                m_fullWidthPreservedKeyRegistered = true;
+            }
+        } else {
+            keyMgr->UnpreserveKey(GUID_KeyKeyPreservedKey_FullWidth, &pkFullWidth);
+            m_fullWidthPreservedKeyRegistered = false;
+        }
     }
     if (wantCycle != m_cyclePreservedKeyRegistered) {
         TF_PRESERVEDKEY pkCycle = {VK_OEM_5, TF_MOD_CONTROL};
@@ -802,8 +821,11 @@ void KeyKeyTextService::unregisterPreservedKeys() {
     if (FAILED(m_threadMgr->QueryInterface(IID_ITfKeystrokeMgr, reinterpret_cast<void**>(&keyMgr))) || !keyMgr) {
         return;
     }
-    TF_PRESERVEDKEY pkFullWidth = {VK_SPACE, TF_MOD_SHIFT};
-    keyMgr->UnpreserveKey(GUID_KeyKeyPreservedKey_FullWidth, &pkFullWidth);
+    if (m_fullWidthPreservedKeyRegistered) {
+        TF_PRESERVEDKEY pkFullWidth = {VK_SPACE, TF_MOD_SHIFT};
+        keyMgr->UnpreserveKey(GUID_KeyKeyPreservedKey_FullWidth, &pkFullWidth);
+        m_fullWidthPreservedKeyRegistered = false;
+    }
     if (m_cyclePreservedKeyRegistered) {
         TF_PRESERVEDKEY pkCycle = {VK_OEM_5, TF_MOD_CONTROL};
         keyMgr->UnpreserveKey(GUID_KeyKeyPreservedKey_CycleIM, &pkCycle);
@@ -1832,6 +1854,7 @@ KeyKeyPopupMenuSnapshot KeyKeyTextService::capturePopupMenuSnapshot() const {
     snap.uiLanguage = uiLanguage();
     snap.chineseConverterToggleKey = chineseConverterToggleKey();
     snap.ignoreShiftToggle = m_runtime ? m_runtime->appearanceSettings().ignoreShiftToggle : true;
+    snap.toggleFullWidthWithShiftSpace = m_runtime ? m_runtime->appearanceSettings().toggleFullWidthWithShiftSpace : false;
     snap.capsLockAlphanumericMode = isCapsLockAlphanumericMode();
     snap.alphanumericMode = isAlphanumericMode();
     snap.simplifiedChineseEnabled = isSimplifiedChineseEnabled();
@@ -2244,6 +2267,7 @@ STDMETHODIMP KeyKeyTextService::OnSetFocus(ITfDocumentMgr* pdimFocus, ITfDocumen
             m_runtime->checkAndReloadConfigIfNeeded(false);
             syncDynamicPreservedKeys();
         }
+        m_lastObservedCapsLockOn = ((GetKeyState(VK_CAPITAL) & 0x0001) != 0);
         if (m_isProfileActive) {
             syncFloatingBar(true, true);
             restoreSymbolWindowIfWanted();
@@ -2302,6 +2326,7 @@ STDMETHODIMP KeyKeyTextService::OnSetThreadFocus() {
         m_runtime->checkAndReloadConfigIfNeeded(false);
         syncDynamicPreservedKeys();
     }
+    reconcileCapsLockUiState();
     syncFloatingBar(true, true);
     restoreSymbolWindowIfWanted();
     if (m_activeContext) {
@@ -2313,6 +2338,9 @@ STDMETHODIMP KeyKeyTextService::OnSetThreadFocus() {
 
 STDMETHODIMP KeyKeyTextService::OnKillThreadFocus() {
     m_hasThreadFocusLoss = true;
+    if (m_session) {
+        m_session->resetShiftHoldState();
+    }
     disarmFirstKeyPromotion(true);
     hideLocalPopupsRespectingMenus();
     hideAllRemotePopups();
@@ -2409,6 +2437,7 @@ STDMETHODIMP KeyKeyTextService::OnActivated(REFCLSID clsid, REFGUID guidProfile,
     }
     // Restore KeyKey's own OPENCLOSE / INPUTMODE_CONVERSION compartment state so a foreign
     // English layout's OPENCLOSE=0 never strands KeyKey in alphanumeric passthrough.
+    m_lastObservedCapsLockOn = ((GetKeyState(VK_CAPITAL) & 0x0001) != 0);
     syncCompartmentsFromSession();
     bool hasFocusedDoc = false;
     if (m_threadMgr) {
@@ -2434,7 +2463,7 @@ STDMETHODIMP KeyKeyTextService::OnActivated(REFCLSID clsid, REFGUID guidProfile,
 
 STDMETHODIMP KeyKeyTextService::OnSetFocus(BOOL fForeground) {
     if (m_session) {
-        m_session->cancelPendingShiftTap();
+        m_session->resetShiftHoldState();
     }
     if (!fForeground) {
         disarmFirstKeyPromotion(true);
@@ -2448,6 +2477,7 @@ STDMETHODIMP KeyKeyTextService::OnSetFocus(BOOL fForeground) {
         m_hasThreadFocusLoss = false;
         m_hasExplicitFocusLoss = false;
         if (m_isProfileActive) {
+            reconcileCapsLockUiState();
             syncFloatingBar(true, false);
             restoreSymbolWindowIfWanted();
             restoreActiveCompositionPopupsIfFocused(true);
@@ -2688,6 +2718,7 @@ STDMETHODIMP KeyKeyTextService::OnTestKeyDown(ITfContext* pic, WPARAM wParam, LP
         ensureActiveContext(pic);
     }
     ITfContext* effCtx = pic ? pic : m_activeContext;
+    reconcileCapsLockUiState();
     if (isContextDisabledOrPassword(effCtx)) {
         cleanupForDisabledContext(effCtx);
         return S_OK;
@@ -2736,19 +2767,26 @@ STDMETHODIMP KeyKeyTextService::OnTestKeyDown(ITfContext* pic, WPARAM wParam, LP
         return S_OK;
     }
     UINT scanCode = static_cast<UINT>((lParam >> 16) & 0xFF);
-    KeyKeyStepResult res = m_session->handleVirtualKey(static_cast<UINT>(wParam), scanCode, keyState, false, true);
-    if (wParam == VK_CAPITAL &&
-        !res.handled &&
-        m_runtime &&
-        m_runtime->appearanceSettings().capsLockAlphanumeric) {
+    const bool isAutoRepeat = (lParam & (1LL << 30)) != 0;
+    KeyKeyStepResult res = m_session->handleVirtualKey(static_cast<UINT>(wParam), scanCode, keyState, false, true, isAutoRepeat);
+    if (wParam == VK_CAPITAL && !res.handled) {
         // Returning *pfEaten = FALSE lets Windows toggle the hardware Caps Lock LED, so TSF hosts
-        // skip OnKeyDown; commit/clear active composition residue AND sync compartments/tray/bar here.
+        // skip OnKeyDown; commit/clear active composition residue (when capsLockAlphanumeric is ON)
+        // AND always dismiss any open tooltip (e.g. [A] Caps Lock hint) and refresh tray/bar UI.
         dismissToolTipWindow();
-        KeyKeyStepResult capRes = m_session->handleVirtualKey(static_cast<UINT>(wParam), scanCode, keyState, false, false);
-        if (capRes.stateChanged || !capRes.committedText.empty()) {
-            applyStepResult(effCtx, capRes);
+        m_lastObservedCapsLockOn = ((GetKeyState(VK_CAPITAL) & 0x0001) != 0);
+        if (m_runtime && m_runtime->appearanceSettings().capsLockAlphanumeric) {
+            KeyKeyStepResult capRes = m_session->handleVirtualKey(static_cast<UINT>(wParam), scanCode, keyState, false, false, isAutoRepeat);
+            if (capRes.stateChanged || !capRes.committedText.empty()) {
+                applyStepResult(effCtx, capRes);
+            } else {
+                syncCompartmentsFromSession();
+            }
         } else {
-            syncCompartmentsFromSession();
+            if (m_langBarButton) {
+                m_langBarButton->notifyUpdate();
+            }
+            syncFloatingBar(false, false);
         }
     } else if (!res.handled && res.stateChanged) {
         // Dismiss transient AssociatedPhrase popup on pass-through keys (*pfEaten = FALSE),
@@ -2778,14 +2816,24 @@ STDMETHODIMP KeyKeyTextService::OnTestKeyUp(ITfContext* pic, WPARAM wParam, LPAR
         return S_OK;
     }
     ITfContext* effCtx = pic ? pic : m_activeContext;
+    reconcileCapsLockUiState();
     if (isContextDisabledOrPassword(effCtx, true)) {
         cleanupForDisabledContext(effCtx);
         return S_OK;
     }
     BYTE keyState[256] = {};
     GetKeyboardState(keyState);
-    if (wParam == VK_CAPITAL && m_runtime && m_runtime->appearanceSettings().capsLockAlphanumeric) {
-        syncCompartmentsFromSession();
+    if (wParam == VK_CAPITAL) {
+        dismissToolTipWindow();
+        m_lastObservedCapsLockOn = ((GetKeyState(VK_CAPITAL) & 0x0001) != 0);
+        if (m_runtime && m_runtime->appearanceSettings().capsLockAlphanumeric) {
+            syncCompartmentsFromSession();
+        } else {
+            if (m_langBarButton) {
+                m_langBarButton->notifyUpdate();
+            }
+            syncFloatingBar(false, false);
+        }
     }
     UINT scanCode = static_cast<UINT>((lParam >> 16) & 0xFF);
     KeyKeyStepResult res = m_session->handleVirtualKey(static_cast<UINT>(wParam), scanCode, keyState, true, true);
@@ -2807,6 +2855,7 @@ STDMETHODIMP KeyKeyTextService::OnKeyDown(ITfContext* pic, WPARAM wParam, LPARAM
         ensureActiveContext(pic);
     }
     ITfContext* effCtx = pic ? pic : m_activeContext;
+    reconcileCapsLockUiState();
     if (isContextDisabledOrPassword(effCtx)) {
         cleanupForDisabledContext(effCtx);
         return S_OK;
@@ -2901,7 +2950,8 @@ STDMETHODIMP KeyKeyTextService::OnKeyDown(ITfContext* pic, WPARAM wParam, LPARAM
     }
     const bool wasComposingBeforeKey = m_session->isComposing() || m_session->isCandidateVisible();
     UINT scanCode = static_cast<UINT>((lParam >> 16) & 0xFF);
-    KeyKeyStepResult res = m_session->handleVirtualKey(static_cast<UINT>(wParam), scanCode, keyState, false, false);
+    const bool isAutoRepeat = (lParam & (1LL << 30)) != 0;
+    KeyKeyStepResult res = m_session->handleVirtualKey(static_cast<UINT>(wParam), scanCode, keyState, false, false, isAutoRepeat);
     if (!wasComposingBeforeKey &&
         res.handled &&
         res.committedText.empty() &&
@@ -2984,6 +3034,7 @@ STDMETHODIMP KeyKeyTextService::OnPreservedKey(ITfContext* pic, REFGUID rguid, B
         ensureActiveContext(pic);
     }
     ITfContext* effCtx = pic ? pic : m_activeContext;
+    reconcileCapsLockUiState();
     if (isContextDisabledOrPassword(effCtx)) {
         cleanupForDisabledContext(effCtx);
         return S_OK;
@@ -2991,10 +3042,34 @@ STDMETHODIMP KeyKeyTextService::OnPreservedKey(ITfContext* pic, REFGUID rguid, B
     if (!isFloatingBarVisibleEffective() && isFloatingBarEnabled()) {
         syncFloatingBar(true, false);
     }
+    // Observe Shift-hold modifier usage BEFORE canceling pending Shift tap so rollover
+    // (e.g. Shift+I -> Space while Shift stays held) never toggles Full-Width mode.
+    const bool shiftHoldWasUsed = m_session->wasShiftHoldUsedForModifier();
     // Preserved keys (e.g., Shift+Space) bypass OnTestKeyDown; cancel any armed Shift tap so
     // releasing Shift afterward never fires a spurious Chinese/English mode toggle.
     m_session->cancelPendingShiftTap();
     if (IsEqualGUID(rguid, GUID_KeyKeyPreservedKey_FullWidth)) {
+        if (m_runtime && !(m_session->isComposing() || m_session->isCandidateVisible())) {
+            m_runtime->checkAndReloadConfigIfNeeded(false);
+            syncDynamicPreservedKeys();
+        }
+        if (!m_runtime ||
+            !m_runtime->appearanceSettings().toggleFullWidthWithShiftSpace ||
+            shiftHoldWasUsed) {
+            if (!(m_session->isComposing() || m_session->isCandidateVisible()) &&
+                m_session->isFullWidthMode() && effCtx) {
+                dismissToolTipWindow();
+                KeyKeyStepResult sp;
+                sp.handled = true;
+                sp.stateChanged = true;
+                sp.committedText = L"\u3000";
+                applyStepResult(effCtx, sp);
+                *pfEaten = TRUE;
+            } else {
+                *pfEaten = FALSE;
+            }
+            return S_OK;
+        }
         if (m_session->isComposing() || m_session->isCandidateVisible()) {
             *pfEaten = TRUE;
             return S_OK;
@@ -5051,6 +5126,9 @@ std::wstring KeyKeyTextService::currentModeBadgeGlyph() const {
     if (m_session && m_session->isAlphanumericMode()) {
         return L"\u82F1";
     }
+    if (isCapsLockUpperActive()) {
+        return L"A";
+    }
     if (!m_runtime) {
         return L"\u7CB5";
     }
@@ -5099,6 +5177,16 @@ std::wstring KeyKeyTextService::currentModeTooltip() const {
             return L"KeyKey - English Mode";
         }
         return L"KeyKey - \u82F1\u6587\u6A21\u5F0F";
+    }
+    if (isCapsLockUpperActive()) {
+        std::string lang = uiLanguage();
+        if (KeyKeyEngineRuntime::IsEnglishUiLocaleTag(lang)) {
+            return L"KeyKey - Caps Lock (Uppercase)";
+        }
+        if (KeyKeyEngineRuntime::IsSimplifiedChineseUiLocaleTag(lang)) {
+            return L"KeyKey - \u5927\u5199\u9501\u5B9A (Caps Lock)";
+        }
+        return L"KeyKey - \u5927\u5BEB\u9396\u5B9A (Caps Lock)";
     }
     return L"KeyKey - " + name;
 }
@@ -5157,6 +5245,29 @@ bool KeyKeyTextService::isCapsLockAlphanumericMode() const {
     return m_runtime && m_runtime->appearanceSettings().capsLockAlphanumeric;
 }
 
+bool KeyKeyTextService::isCapsLockUpperActive() const {
+    return m_session &&
+           !isCapsLockAlphanumericMode() &&
+           !m_session->isAlphanumericMode() &&
+           ((GetKeyState(VK_CAPITAL) & 0x0001) != 0);
+}
+
+void KeyKeyTextService::reconcileCapsLockUiState() {
+    const bool nowCaps = ((GetKeyState(VK_CAPITAL) & 0x0001) != 0);
+    if (nowCaps == m_lastObservedCapsLockOn) {
+        return;
+    }
+    m_lastObservedCapsLockOn = nowCaps;
+    if (isCapsLockAlphanumericMode()) {
+        syncCompartmentsFromSession();
+    } else {
+        if (m_langBarButton) {
+            m_langBarButton->notifyUpdate();
+        }
+        syncFloatingBar(false, false);
+    }
+}
+
 bool KeyKeyTextService::isFloatingBarEnabled() const {
     if (IsSecureMode(m_activateFlags) || IsNonImmersiveGameUiLessMode(m_activateFlags)) {
         return false;
@@ -5173,6 +5284,7 @@ FloatingBarState KeyKeyTextService::buildFloatingBarState() const {
     st.imDisplayName = m_runtime ? m_runtime->primaryInputMethodLocalizedName() : L"KeyKey";
     st.badgeGlyph = currentModeBadgeGlyph();
     st.isAlphanumeric = isAlphanumericMode();
+    st.isCapsLockUpper = isCapsLockUpperActive();
     st.isFullWidth = isFullWidthMode();
     st.isSimplified = isSimplifiedChineseEnabled();
     st.symbolAvailable = isSymbolPickerAvailable();
@@ -5214,6 +5326,7 @@ void KeyKeyTextService::syncFloatingBar(bool allowShow, bool deferredForWinSpace
         return;
     }
     auto app = m_runtime ? m_runtime->appearanceSettings() : KeyKeyAppearanceSettings{};
+    m_lastObservedCapsLockOn = ((GetKeyState(VK_CAPITAL) & 0x0001) != 0);
     FloatingBarState st = buildFloatingBarState();
     if (shouldDelegateToUiHost(m_floatingBarWindow.hwnd())) {
         m_floatingBarWindow.hide();
@@ -5446,6 +5559,37 @@ UINT KeyKeyTextService::showPopupMenuFromSymbolWindow(HMENU hMenu, POINT screenA
 void KeyKeyTextService::toggleAlphanumericFromLangBar() {
     if (!m_session) return;
     dismissToolTipWindow();
+    if (!isCapsLockAlphanumericMode() && ((GetKeyState(VK_CAPITAL) & 0x0001) != 0)) {
+        ITfContext* ctx = m_compositionContext;
+        if (ctx) {
+            ctx->AddRef();
+        } else {
+            ctx = getFocusedContext();
+        }
+        KeyKeyStepResult res;
+        if (m_session->isAlphanumericMode()) {
+            res = m_session->toggleAlphanumericModeWithToast();
+            res.statusToastTitle.clear();
+            res.statusToastBody.clear();
+        } else {
+            res.stateChanged = true;
+        }
+        const std::string lang = uiLanguage();
+        if (KeyKeyEngineRuntime::IsEnglishUiLocaleTag(lang)) {
+            res.toolTipText = L"Caps Lock is ON - press Caps Lock on your keyboard to resume Chinese input";
+        } else if (KeyKeyEngineRuntime::IsSimplifiedChineseUiLocaleTag(lang)) {
+            res.toolTipText = L"Caps Lock \u5DF2\u5F00\u542F\uFF0C\u8BF7\u6309\u952E\u76D8 Caps Lock \u952E\u6062\u590D\u4E2D\u6587\u8F93\u5165";
+        } else {
+            res.toolTipText = L"Caps Lock \u5DF2\u958B\u555F\uFF0C\u8ACB\u6309\u9375\u76E4 Caps Lock \u9375\u6062\u5FA9\u4E2D\u6587\u8F38\u5165";
+        }
+        applyStepResult(ctx, res, true);
+        if (ctx) ctx->Release();
+        if (m_langBarButton) {
+            m_langBarButton->notifyUpdate();
+        }
+        syncFloatingBar(false, false);
+        return;
+    }
     ITfContext* ctx = m_compositionContext;
     if (ctx) {
         ctx->AddRef();

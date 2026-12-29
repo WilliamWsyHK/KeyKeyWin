@@ -296,6 +296,8 @@ bool UiHostClient::sendShowFloatingBar(const FloatingBarState& state,
     w.writeMenuSnapshot(menuSnapshot);
     w.writeBool(state.punctKeyboardAvailable);
     w.writeBool(state.punctKeyboardOpen);
+    w.writeBool(state.isCapsLockUpper);
+    w.writeBool(menuSnapshot.toggleFullWidthWithShiftSpace);
     return sendPacket(w);
 }
 

@@ -14,9 +14,9 @@ using System.Windows.Forms;
 [assembly: AssemblyCompany("KeyKeyWin")]
 [assembly: AssemblyProduct("KeyKey for Windows 11")]
 [assembly: AssemblyCopyright("KeyKeyWin created by Keith Li. MIT License.")]
-[assembly: AssemblyVersion("1.1.1.0")]
-[assembly: AssemblyFileVersion("1.1.1.0")]
-[assembly: AssemblyInformationalVersion("1.1.1-win11-2026")]
+[assembly: AssemblyVersion("1.1.2.0")]
+[assembly: AssemblyFileVersion("1.1.2.0")]
+[assembly: AssemblyInformationalVersion("1.1.2-win11-2026")]
 
 namespace KeyKeyPreferences
 {
@@ -534,6 +534,8 @@ namespace KeyKeyPreferences
                     throw new Exception("IgnoreShiftAsAlphanumericModeToggleKey should default to true (disabled for 1st-time users).");
                 if (reloaded.GetBool("CommitRawAsciiOnShiftToggle", true))
                     throw new Exception("CommitRawAsciiOnShiftToggle should default to false.");
+                if (reloaded.GetBool("ToggleFullWidthWithShiftSpace", true))
+                    throw new Exception("ToggleFullWidthWithShiftSpace should default to false (opt-in to prevent Shift+letter+Space rollover).");
                 if (reloaded.GetString("ChineseConverterToggleKey", "BAD") != "")
                     throw new Exception("ChineseConverterToggleKey should default to empty string (disabled), got: " + reloaded.GetString("ChineseConverterToggleKey", "BAD"));
                 if (reloaded.GetString("RepeatLastCommitTextKey", "BAD") != "")
@@ -615,6 +617,26 @@ namespace KeyKeyPreferences
                 {
                     throw new Exception("Disabling Shift toggle did not persist CommitRawAsciiOnShiftToggle=false.");
                 }
+
+                // 1b-3. Verify v1.1.2 ToggleFullWidthWithShiftSpace opt-in checkbox default=false and round-trip.
+                using (var fwForm = new PreferencesForm(isolatedDir, systemDb, false, "zh-HK", false))
+                {
+                    if (fwForm.IsShiftSpaceFullWidthCheckedForTest())
+                        throw new Exception("Shift+Space full-width toggle checkbox should default to unchecked.");
+                    fwForm.SetShiftSpaceFullWidthForTest(true);
+                    fwForm.SaveSettings();
+                }
+                if (!PlistStore.Load(generalPlist).GetBool("ToggleFullWidthWithShiftSpace", false))
+                    throw new Exception("ToggleFullWidthWithShiftSpace=true did not persist cleanly.");
+                using (var fwReload = new PreferencesForm(isolatedDir, systemDb, false, "zh-HK", false))
+                {
+                    if (!fwReload.IsShiftSpaceFullWidthCheckedForTest())
+                        throw new Exception("Reloading PreferencesForm did not restore ToggleFullWidthWithShiftSpace=true.");
+                    fwReload.SetShiftSpaceFullWidthForTest(false);
+                    fwReload.SaveSettings();
+                }
+                if (PlistStore.Load(generalPlist).GetBool("ToggleFullWidthWithShiftSpace", true))
+                    throw new Exception("ToggleFullWidthWithShiftSpace=false did not persist cleanly.");
 
                 // 1c. Verify zero clipped/hidden controls across all 9 tabs + ExcludedPhrasesDialog
                 //     for zh-HK, zh-CN, en across live host DPI and simulated 100%..200% scales.

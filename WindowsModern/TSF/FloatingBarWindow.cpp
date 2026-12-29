@@ -506,7 +506,8 @@ void FloatingBarWindow::computeLayoutForDpi(UINT dpi, int& outWidth, int& outHei
         float badgeTextW = MeasureTextWidth(m_dwriteFactory, btnFmt, badge, btnDip);
         int badgeW = (std::max)(ScaleByDpi(28, m_layoutDpi),
                                 static_cast<int>(std::ceil(badgeTextW)) + ScaleByDpi(12, m_layoutDpi));
-        pushSegment(FloatingBarPart::ChiEng, badge, badgeW, !m_state.isAlphanumeric, false, false);
+        pushSegment(FloatingBarPart::ChiEng, badge, badgeW,
+                    !m_state.isAlphanumeric && !m_state.isCapsLockUpper, false, false);
 
         std::wstring widthLabel = m_state.isFullWidth
             ? (lang == BarLang::En ? L"F" : L"\u5168")
@@ -539,13 +540,13 @@ void FloatingBarWindow::computeLayoutForDpi(UINT dpi, int& outWidth, int& outHei
                               static_cast<int>(std::ceil(tw)) + ScaleByDpi(12, m_layoutDpi));
         };
 
-        // 3. Chi/Eng toggle (`中` / `英`, or `中` / `EN` in English UI; hidden when Caps Lock owns mode toggle)
+        // 3. Chi/Eng toggle (`中` / `英`, or `A` when Caps Lock forces uppercase; hidden when Caps Lock owns mode toggle)
         if (!m_state.hideChiEngButton) {
             std::wstring chiEngLabel = m_state.isAlphanumeric
                 ? (lang == BarLang::En ? L"EN" : L"\u82F1")
-                : L"\u4E2D";
+                : (m_state.isCapsLockUpper ? L"A" : L"\u4E2D");
             pushSegment(FloatingBarPart::ChiEng, chiEngLabel, measureBtn(chiEngLabel, 28),
-                        !m_state.isAlphanumeric, false, false);
+                        !m_state.isAlphanumeric && !m_state.isCapsLockUpper, false, false);
         }
 
         // 4. Half/Full width toggle (`半` / `全`, or `Half` / `Full` in English UI — placed before Trad/Simp to match KeyKeyMac & classic KeyKey)
@@ -691,8 +692,10 @@ void FloatingBarWindow::updateState(const FloatingBarState& state, int savedPosX
     const bool wasMini = m_state.miniMode;
     const bool sizeMayChange = (wasMini != state.miniMode) ||
                                (m_state.imDisplayName != state.imDisplayName) ||
+                               (m_state.badgeGlyph != state.badgeGlyph) ||
                                (m_state.uiLanguage != state.uiLanguage) ||
                                (m_state.isAlphanumeric != state.isAlphanumeric) ||
+                               (m_state.isCapsLockUpper != state.isCapsLockUpper) ||
                                (m_state.isFullWidth != state.isFullWidth) ||
                                (m_state.isSimplified != state.isSimplified) ||
                                (m_state.hideChiEngButton != state.hideChiEngButton) ||

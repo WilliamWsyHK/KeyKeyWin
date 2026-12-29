@@ -1751,6 +1751,10 @@ void KeyKeyEngineRuntime::refreshAppearanceLocked() {
         if (r.readBool(commitRawOnShift)) {
             app.commitRawAsciiOnShiftToggle = commitRawOnShift;
         }
+        bool shiftSpaceFw = false;
+        if (r.readBool(shiftSpaceFw)) {
+            app.toggleFullWidthWithShiftSpace = shiftSpaceFw;
+        }
         app.candidateFontSize = static_cast<int>(fontSize);
         if (!app.uiLanguage.empty()) {
             m_locale = app.uiLanguage;
@@ -2076,6 +2080,10 @@ void KeyKeyEngineSession::clearComposition() {
     }
     m_shiftTapPending = false;
     m_shiftTapAccepted = false;
+    m_shiftHoldActive = false;
+    m_shiftUsedDuringHold = false;
+    m_lShiftHeld = false;
+    m_rShiftHeld = false;
 }
 
 void KeyKeyEngineSession::cancelPendingShiftTap() {
@@ -2087,6 +2095,33 @@ void KeyKeyEngineSession::cancelPendingShiftTap() {
     std::lock_guard<std::recursive_mutex> lock(m_runtime->m_mutex);
     m_shiftTapPending = false;
     m_shiftTapAccepted = false;
+}
+
+void KeyKeyEngineSession::resetShiftHoldState() {
+    if (!m_runtime) {
+        m_shiftTapPending = false;
+        m_shiftTapAccepted = false;
+        m_shiftHoldActive = false;
+        m_shiftUsedDuringHold = false;
+        m_lShiftHeld = false;
+        m_rShiftHeld = false;
+        return;
+    }
+    std::lock_guard<std::recursive_mutex> lock(m_runtime->m_mutex);
+    m_shiftTapPending = false;
+    m_shiftTapAccepted = false;
+    m_shiftHoldActive = false;
+    m_shiftUsedDuringHold = false;
+    m_lShiftHeld = false;
+    m_rShiftHeld = false;
+}
+
+bool KeyKeyEngineSession::wasShiftHoldUsedForModifier() const {
+    if (!m_runtime) {
+        return m_shiftUsedDuringHold;
+    }
+    std::lock_guard<std::recursive_mutex> lock(m_runtime->m_mutex);
+    return m_shiftUsedDuringHold;
 }
 
 bool KeyKeyEngineSession::isAlphanumericMode() const {
@@ -2148,7 +2183,9 @@ bool KeyKeyEngineSession::shouldPassThroughWhenIdle(UINT vk, bool ctrl, bool alt
     }
     if (ctrl && !alt && vk == VK_SPACE) return true;
     if (alt && !ctrl) return true;
-    if (!ctrl && !alt && !shift && vk == VK_SPACE && !m_fullWidthMode) return true;
+    const bool shiftSpaceClaimsToggle =
+        shift && m_runtime && m_runtime->m_appearance.toggleFullWidthWithShiftSpace && !m_shiftUsedDuringHold;
+    if (!ctrl && !alt && !shiftSpaceClaimsToggle && vk == VK_SPACE && !m_fullWidthMode) return true;
     return false;
 }
 
@@ -2333,10 +2370,11 @@ KeyKeyStepResult KeyKeyEngineSession::selectInputMethodWithToast(const std::stri
 }
 
 KeyKeyStepResult KeyKeyEngineSession::handleVirtualKey(UINT vk,
-                                                       UINT /*scanCode*/,
+                                                       UINT scanCode,
                                                        const BYTE keyState[256],
                                                        bool isKeyUp,
-                                                       bool testOnly) {
+                                                       bool testOnly,
+                                                       bool isAutoRepeat) {
     KeyKeyStepResult res;
     if (!m_runtime || !m_rustSession || !m_runtime->m_rustRuntime) return res;
 
@@ -2353,6 +2391,47 @@ KeyKeyStepResult KeyKeyEngineSession::handleVirtualKey(UINT vk,
     const bool isShiftKey = (vk == VK_SHIFT || vk == VK_LSHIFT || vk == VK_RSHIFT);
 
     if (isShiftKey) {
+        const bool isLeftShift = (vk == VK_LSHIFT) || (vk == VK_SHIFT && scanCode == 0x2Au);
+        const bool isRightShift = (vk == VK_RSHIFT) || (vk == VK_SHIFT && scanCode == 0x36u);
+        if (!isLeftShift && (keyState[VK_LSHIFT] & 0x80) == 0) {
+            m_lShiftHeld = false;
+        }
+        if (!isRightShift && (keyState[VK_RSHIFT] & 0x80) == 0) {
+            m_rShiftHeld = false;
+        }
+        const bool usedDuringHold = m_shiftUsedDuringHold;
+        bool anyShiftStillHeld = false;
+        if (!isKeyUp) {
+            const bool siblingStillHeld = isLeftShift
+                ? m_rShiftHeld
+                : (isRightShift ? m_lShiftHeld : (m_lShiftHeld || m_rShiftHeld));
+            if (isLeftShift) {
+                m_lShiftHeld = true;
+            } else if (isRightShift) {
+                m_rShiftHeld = true;
+            }
+            anyShiftStillHeld = true;
+            if (!isAutoRepeat) {
+                m_shiftHoldActive = true;
+                if (!siblingStillHeld) {
+                    m_shiftUsedDuringHold = false;
+                }
+            }
+        } else {
+            if (isLeftShift) {
+                m_lShiftHeld = false;
+            } else if (isRightShift) {
+                m_rShiftHeld = false;
+            } else {
+                if ((keyState[VK_LSHIFT] & 0x80) == 0) m_lShiftHeld = false;
+                if ((keyState[VK_RSHIFT] & 0x80) == 0) m_rShiftHeld = false;
+            }
+            anyShiftStillHeld = m_lShiftHeld || m_rShiftHeld;
+            if (!anyShiftStillHeld) {
+                m_shiftHoldActive = false;
+                m_shiftUsedDuringHold = false;
+            }
+        }
         const auto& cfg = m_runtime->m_appearance;
         if (cfg.ignoreShiftToggle || cfg.capsLockAlphanumeric) {
             m_shiftTapPending = false;
@@ -2374,8 +2453,17 @@ KeyKeyStepResult KeyKeyEngineSession::handleVirtualKey(UINT vk,
         } else {
             const bool withinTimeout =
                 m_shiftTapAccepted || ((GetTickCount64() - m_shiftDownTick) < kShiftTapTimeoutMs);
-            if (m_shiftTapPending && !ctrlDown && !altDown && !winDown && !mouseDown &&
+            if (!anyShiftStillHeld && !usedDuringHold && m_shiftTapPending && !ctrlDown && !altDown && !winDown && !mouseDown &&
                 withinTimeout) {
+                // Eliminate Caps Lock + Shift 2x2 English trap: when Caps Lock is already forcing
+                // uppercase A-Z in Chinese mode (!m_alphanumericMode), never silently flip
+                // m_alphanumericMode from false -> true underneath Caps Lock (stranding the user
+                // in lowercase English after turning Caps Lock off). Clearing true -> false remains allowed.
+                if (capsLockOn && !m_alphanumericMode) {
+                    m_shiftTapPending = false;
+                    m_shiftTapAccepted = false;
+                    return res;
+                }
                 if (testOnly) {
                     m_shiftTapAccepted = true;
                     res.handled = true;
@@ -2394,20 +2482,40 @@ KeyKeyStepResult KeyKeyEngineSession::handleVirtualKey(UINT vk,
     if (!isKeyUp) {
         m_shiftTapPending = false;
         m_shiftTapAccepted = false;
+        const bool isPureNonShiftMod =
+            (vk == VK_CONTROL || vk == VK_LCONTROL || vk == VK_RCONTROL ||
+             vk == VK_MENU || vk == VK_LMENU || vk == VK_RMENU ||
+             vk == VK_LWIN || vk == VK_RWIN || vk == VK_CAPITAL);
+        const bool shiftSpaceToggleCandidate =
+            (vk == VK_SPACE && shiftDown && !ctrlDown && !altDown && !winDown &&
+             m_runtime->m_appearance.toggleFullWidthWithShiftSpace &&
+             !m_shiftUsedDuringHold);
+        if (shiftDown && !isPureNonShiftMod && !shiftSpaceToggleCandidate) {
+            m_shiftHoldActive = true;
+            m_shiftUsedDuringHold = true;
+        } else if (!shiftDown) {
+            m_shiftHoldActive = false;
+            m_shiftUsedDuringHold = false;
+            m_lShiftHeld = false;
+            m_rShiftHeld = false;
+        }
     }
     if (isKeyUp) return res;
 
     const bool composingOrCand = isComposing() || isCandidateVisible();
 
     if (vk == VK_CAPITAL) {
-        if (m_runtime->m_appearance.capsLockAlphanumeric && !testOnly) {
-            if (composingOrCand) {
+        if (!testOnly) {
+            if (m_runtime->m_appearance.capsLockAlphanumeric && composingOrCand) {
                 std::string residue = ConsumeBytesToString(
                     kk_session_residue_text(m_rustSession, m_runtime->m_rustRuntime));
                 if (!residue.empty()) {
                     res.committedText = KeyKeyEngineRuntime::Utf8ToWide(residue);
                 }
                 kk_session_clear(m_rustSession);
+            } else if (composingOrCand) {
+                res = snapshotState();
+                res.handled = false;
             }
             res.stateChanged = true;
         }
@@ -2417,8 +2525,11 @@ KeyKeyStepResult KeyKeyEngineSession::handleVirtualKey(UINT vk,
         return res;
     }
 
-    // Shift+Space: Full-width / Half-width toggle (ignored mid-composition to avoid breaking input flow).
-    if (vk == VK_SPACE && shiftDown && !ctrlDown && !altDown && !winDown) {
+    // Opt-in Shift+Space: Full-width / Half-width toggle (default OFF; ignored mid-composition and
+    // suppressed during held-Shift rollover such as "I HIT" / "HELLO WORLD").
+    if (vk == VK_SPACE && shiftDown && !ctrlDown && !altDown && !winDown &&
+        m_runtime->m_appearance.toggleFullWidthWithShiftSpace &&
+        !m_shiftUsedDuringHold) {
         if (composingOrCand) {
             res = snapshotState();
             res.handled = true;
@@ -2544,7 +2655,7 @@ KeyKeyStepResult KeyKeyEngineSession::handleVirtualKey(UINT vk,
         return res;
     }
 
-    if (!effectiveComposingOrCand && vk == VK_SPACE && !shiftDown && !ctrlDown && !altDown && m_fullWidthMode) {
+    if (!effectiveComposingOrCand && vk == VK_SPACE && !ctrlDown && !altDown && m_fullWidthMode) {
         res.handled = true;
         if (!testOnly) res.committedText = L"\u3000";
         return res;
@@ -2600,7 +2711,7 @@ KeyKeyStepResult KeyKeyEngineSession::handleVirtualKey(UINT vk,
 
     const bool wantsChineseFullWidthFallback =
         m_fullWidthMode && !ctrlDown && !altDown && !winDown &&
-        ((vk == VK_SPACE && !shiftDown) || hasPrintableAscii);
+        (vk == VK_SPACE || hasPrintableAscii);
 
     if (testOnly) {
         const bool engineHandles =
@@ -2619,7 +2730,7 @@ KeyKeyStepResult KeyKeyEngineSession::handleVirtualKey(UINT vk,
 
     res = handleOVKey(ovKeyCode, ovModifiers);
     if (!res.handled && wantsChineseFullWidthFallback) {
-        if (vk == VK_SPACE && !shiftDown) {
+        if (vk == VK_SPACE) {
             res.handled = true;
             res.stateChanged = true;
             res.committedText = L"\u3000";

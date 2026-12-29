@@ -35,6 +35,7 @@ struct FloatingBarState {
     std::wstring imDisplayName;
     std::wstring badgeGlyph;
     bool isAlphanumeric = false;
+    bool isCapsLockUpper = false;
     bool isFullWidth = false;
     bool isSimplified = false;
     bool symbolAvailable = true;
@@ -101,6 +102,18 @@ public:
     void computeLayoutForDpi(UINT dpi, int& outWidth, int& outHeight);
     FloatingBarPart hitTest(int clientX, int clientY) const;
     RECT partRect(FloatingBarPart part) const;
+    std::wstring segmentLabelForTest(FloatingBarPart part) const {
+        for (const auto& seg : m_segments) {
+            if (seg.part == part) return seg.label;
+        }
+        return {};
+    }
+    bool segmentActiveHighlightForTest(FloatingBarPart part) const {
+        for (const auto& seg : m_segments) {
+            if (seg.part == part) return seg.activeHighlight;
+        }
+        return false;
+    }
     void simulateClickPart(FloatingBarPart part);
     void forcePaintForTest();
     void forceRecreateTargetOnceForTest() { m_forceRecreateTargetOnceForTest = true; }

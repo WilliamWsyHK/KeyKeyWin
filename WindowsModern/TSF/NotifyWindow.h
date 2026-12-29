@@ -44,6 +44,7 @@ public:
     UINT lastHoldDurationMsForTest() const { return m_lastHoldDurationMs; }
     int phaseForTest() const { return m_phase; }
     BYTE alphaForTest() const { return m_alpha; }
+    const std::wstring& lastMessageForTest() const { return m_message; }
     void configureForRenderAudit(const std::wstring& title,
                                  const std::wstring& message,
                                  const std::string& themeMode,

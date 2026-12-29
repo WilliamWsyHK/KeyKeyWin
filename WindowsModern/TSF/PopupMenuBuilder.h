@@ -43,6 +43,7 @@ struct KeyKeyPopupMenuSnapshot {
     std::string uiLanguage = "zh_HK";
     std::string chineseConverterToggleKey;
     bool ignoreShiftToggle = true;
+    bool toggleFullWidthWithShiftSpace = false;
     bool capsLockAlphanumericMode = false;
     bool alphanumericMode = false;
     bool simplifiedChineseEnabled = false;
@@ -157,10 +158,15 @@ inline std::vector<KeyKeyPopupMenuEntrySpec> BuildKeyKeyMenuSpecs(const KeyKeyPo
     KeyKeyPopupMenuEntrySpec fw;
     fw.id = kKeyKeyMenuIdToggleFullWidth;
     fw.checked = snap.fullWidthMode;
-    fw.text = KeyKeyMenuTextTr(snap.uiLanguage,
-                               L"\u5168\u5F62\u6A21\u5F0F (Shift+Space)",
-                               L"\u5168\u89D2\u6A21\u5F0F (Shift+Space)",
-                               L"Full-Width Mode (Shift+Space)");
+    fw.text = snap.toggleFullWidthWithShiftSpace
+        ? KeyKeyMenuTextTr(snap.uiLanguage,
+                           L"\u5168\u5F62\u6A21\u5F0F (Shift+Space)",
+                           L"\u5168\u89D2\u6A21\u5F0F (Shift+Space)",
+                           L"Full-Width Mode (Shift+Space)")
+        : KeyKeyMenuTextTr(snap.uiLanguage,
+                           L"\u5168\u5F62\u6A21\u5F0F",
+                           L"\u5168\u89D2\u6A21\u5F0F",
+                           L"Full-Width Mode");
     specs.push_back(std::move(fw));
 
     KeyKeyPopupMenuEntrySpec sep2;

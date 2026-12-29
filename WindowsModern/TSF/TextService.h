@@ -112,6 +112,7 @@ public:
     bool isFloatingBarEnabled() const;
     bool isFloatingBarMiniMode() const;
     bool isCapsLockAlphanumericMode() const;
+    bool isCapsLockUpperActive() const;
     bool isSecureMode() const { return (m_activateFlags & TF_TMF_SECUREMODE) != 0; }
     void toggleAlphanumericFromLangBar();
     void toggleFullWidthFromLangBar();
@@ -277,6 +278,7 @@ private:
     void onUiElementShowChanged(bool wantShow);
     void endUIElementIfNeeded();
     void syncCompartmentsFromSession();
+    void reconcileCapsLockUiState();
     FloatingBarState buildFloatingBarState() const;
     void syncFloatingBar(bool allowShow, bool deferredForWinSpace, bool forceAsyncReveal = false);
     void persistLoaderPlistKey(const std::string& key, const std::string& value);
@@ -355,9 +357,11 @@ private:
     TfGuidAtom m_inputAttrAtom = TF_INVALID_GUIDATOM;
     TfGuidAtom m_targetAttrAtom = TF_INVALID_GUIDATOM;
     UINT m_simpToggleVk = 'S';
+    bool m_fullWidthPreservedKeyRegistered = false;
     bool m_cyclePreservedKeyRegistered = false;
     bool m_symbolPreservedKeyRegistered = false;
     bool m_symbolTablePreservedKeyRegistered = false;
+    bool m_lastObservedCapsLockOn = false;
     bool m_symbolWindowWanted = false;
     bool m_symbolKeyboardNavActive = false;
     bool m_usingFloatingInputBuffer = false;
