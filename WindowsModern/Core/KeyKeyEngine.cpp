@@ -735,18 +735,37 @@ void WriteReloadGenToken(const std::wstring& userDir) {
     // coarse filesystem timestamp tick still alter nFileSizeLow for attribute-gated polling.
     token.append(static_cast<size_t>(seq & 7ULL), ' ');
     const std::wstring markerPath = JoinPathW(userDir, kReloadGenMarkerFileName);
+    const std::wstring tmpPath = markerPath + L"." +
+                                 std::to_wstring(GetCurrentProcessId()) + L"." +
+                                 std::to_wstring(seq) + L".tmp";
     HANDLE hFile = CreateFileW(
-        markerPath.c_str(),
+        tmpPath.c_str(),
         GENERIC_WRITE,
         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
         nullptr,
-        CREATE_ALWAYS,
+        CREATE_NEW,
         FILE_ATTRIBUTE_NORMAL,
         nullptr);
     if (hFile != INVALID_HANDLE_VALUE) {
         DWORD written = 0;
-        WriteFile(hFile, token.data(), static_cast<DWORD>(token.size()), &written, nullptr);
+        const BOOL wroteOk = WriteFile(hFile, token.data(), static_cast<DWORD>(token.size()), &written, nullptr) &&
+                             written == static_cast<DWORD>(token.size());
         CloseHandle(hFile);
+        if (wroteOk) {
+            bool replaced = false;
+            for (int attempt = 0; attempt < 6; ++attempt) {
+                if (MoveFileExW(tmpPath.c_str(), markerPath.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+                    replaced = true;
+                    break;
+                }
+                Sleep(2);
+            }
+            if (!replaced) {
+                DeleteFileW(tmpPath.c_str());
+            }
+        } else {
+            DeleteFileW(tmpPath.c_str());
+        }
     }
 }
 
@@ -1854,6 +1873,16 @@ bool KeyKeyEngineRuntime::probeReloadGenChangedLocked(bool forceRead) {
 void KeyKeyEngineRuntime::checkAndReloadConfigIfNeeded(bool force) {
     std::lock_guard<std::recursive_mutex> lock(m_mutex);
     if (!m_rustRuntime) return;
+    if (!force) {
+        // Never swap shared module_plists/user_cins underneath a sibling UI thread's live composition.
+        for (const KeyKeyEngineSession* s : m_sessions) {
+            if (s && s->m_rustSession &&
+                (kk_session_is_composing(s->m_rustSession) != 0 ||
+                 kk_session_is_candidate_visible(s->m_rustSession) != 0)) {
+                return;
+            }
+        }
+    }
     bool signaled = false;
     if (m_reloadEvent && WaitForSingleObject(m_reloadEvent, 0) == WAIT_OBJECT_0) {
         ResetEvent(m_reloadEvent);
@@ -2007,6 +2036,7 @@ KeyKeyEngineSession::KeyKeyEngineSession(KeyKeyEngineRuntime* runtime)
             m_rustSession = kk_session_create();
             m_alphanumericMode = (m_runtime->m_appearance.initialInputMode == "English");
         }
+        m_runtime->m_sessions.push_back(this);
     }
 }
 
@@ -2014,6 +2044,8 @@ KeyKeyEngineSession::~KeyKeyEngineSession() {
     deactivate();
     if (m_runtime) {
         std::lock_guard<std::recursive_mutex> lock(m_runtime->m_mutex);
+        auto& sessions = m_runtime->m_sessions;
+        sessions.erase(std::remove(sessions.begin(), sessions.end(), this), sessions.end());
         kk_session_destroy(m_rustSession);
         m_rustSession = nullptr;
     }
@@ -2548,6 +2580,18 @@ KeyKeyStepResult KeyKeyEngineSession::handleVirtualKey(UINT vk,
                 hasPrintableAscii = true;
                 ovKeyCode = static_cast<unsigned int>(static_cast<unsigned char>(printable));
             } else {
+                const bool isPureModifier =
+                    vk == VK_SHIFT || vk == VK_LSHIFT || vk == VK_RSHIFT ||
+                    vk == VK_CONTROL || vk == VK_LCONTROL || vk == VK_RCONTROL ||
+                    vk == VK_MENU || vk == VK_LMENU || vk == VK_RMENU ||
+                    vk == VK_LWIN || vk == VK_RWIN || vk == VK_CAPITAL;
+                if (!isPureModifier) {
+                    KkBytes dismissed = kk_session_dismiss_associated_if_any(m_rustSession, m_runtime->m_rustRuntime);
+                    if (dismissed.ptr != nullptr && dismissed.len > 0) {
+                        return DecodeStepSnapshot(dismissed);
+                    }
+                    kk_bytes_free(dismissed);
+                }
                 return res;
             }
             break;

@@ -155,9 +155,21 @@ bool UiHostClient::EnsureHostProcessRunning(HINSTANCE hInst) {
             &pi)) {
         return false;
     }
+    // Poll briefly for the freshly spawned UIHost process to register its HWND_MESSAGE window
+    // so keystroke 1 on a cold spawn succeeds immediately without waiting for the 5s cooldown.
+    bool hostReady = false;
+    for (int attempt = 0; attempt < 15; ++attempt) {
+        if (FindWindowExW(HWND_MESSAGE, nullptr, hostClass.c_str(), nullptr) != nullptr) {
+            hostReady = true;
+            break;
+        }
+        if (pi.hProcess && WaitForSingleObject(pi.hProcess, 10) == WAIT_OBJECT_0) {
+            break;
+        }
+    }
     if (pi.hThread) CloseHandle(pi.hThread);
     if (pi.hProcess) CloseHandle(pi.hProcess);
-    return true;
+    return hostReady || (FindWindowExW(HWND_MESSAGE, nullptr, hostClass.c_str(), nullptr) != nullptr);
 }
 
 bool UiHostClient::ensureCallbackWindow(HINSTANCE hInst, CallbackFn onCallback) {

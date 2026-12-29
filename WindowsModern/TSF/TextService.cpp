@@ -1341,16 +1341,20 @@ void KeyKeyTextService::ensureActiveContext(ITfContext* context) {
     }
 }
 
-void KeyKeyTextService::cleanupCompositionForContextSwitch(ITfContext* oldContext) {
+void KeyKeyTextService::cleanupCompositionForContextSwitch(ITfContext* oldContext,
+                                                           bool clearPreeditText,
+                                                           bool forceAsyncWrite) {
     disarmFirstKeyPromotion(true);
     if (m_session) {
         m_session->clearComposition();
         m_session->cancelPendingShiftTap();
     }
-    detachCompositionWithoutClearingSession(oldContext);
+    detachCompositionWithoutClearingSession(oldContext, clearPreeditText, forceAsyncWrite);
 }
 
-void KeyKeyTextService::detachCompositionWithoutClearingSession(ITfContext* oldContext) {
+void KeyKeyTextService::detachCompositionWithoutClearingSession(ITfContext* oldContext,
+                                                                bool clearPreeditText,
+                                                                bool forceAsyncWrite) {
     ++m_editGeneration;
     m_pendingCommitText.clear();
     m_pendingCommitContext = nullptr;
@@ -1410,14 +1414,29 @@ void KeyKeyTextService::detachCompositionWithoutClearingSession(ITfContext* oldC
         if (p) p->Release();
     });
 
-    auto finalizeCallback = [selfHolder, ctxHolder, compHolder](TfEditCookie ec) -> HRESULT {
+    auto finalizeCallback = [selfHolder, ctxHolder, compHolder, clearPreeditText](TfEditCookie ec) -> HRESULT {
         ITfRange* range = nullptr;
         if (SUCCEEDED(compHolder->GetRange(&range)) && range) {
+            if (clearPreeditText) {
+                range->SetText(ec, 0, L"", 0);
+            }
             selfHolder->clearDisplayAttributes(ec, ctxHolder.get(), range);
             range->Release();
         }
         return compHolder->EndComposition(ec);
     };
+
+    if (forceAsyncWrite) {
+        // Inside read-only TSF callbacks (`OnEndEdit`, async `TF_ES_READ`), TSF prohibits
+        // synchronous write sessions; schedule asynchronous EndComposition directly.
+        auto* asyncSess = new (std::nothrow) KeyKeyEditSession(finalizeCallback);
+        if (asyncSess) {
+            HRESULT hrAsync = S_OK;
+            ctxHolder->RequestEditSession(m_clientId, asyncSess, TF_ES_ASYNCDONTCARE | TF_ES_READWRITE, &hrAsync);
+            asyncSess->Release();
+        }
+        return;
+    }
 
     auto* syncSess = new (std::nothrow) KeyKeyEditSession(finalizeCallback);
     if (!syncSess) {
@@ -2025,13 +2044,31 @@ RECT KeyKeyTextService::fallbackCaretRect() const {
             (std::max)(br.y, tl.y + 16)
         };
     }
+    HWND activeHostHwnd = GetFocus();
+    if (!activeHostHwnd) {
+        activeHostHwnd = resolveActiveOwnerHwnd();
+    }
     if (m_hasValidCaretRect) {
-        return m_lastCaretRect;
+        bool staleCrossMonitor = false;
+        if (activeHostHwnd && IsWindow(activeHostHwnd) && IsWindowVisible(activeHostHwnd)) {
+            RECT hostWinRc = {};
+            if (GetWindowRect(activeHostHwnd, &hostWinRc) &&
+                hostWinRc.right > hostWinRc.left &&
+                hostWinRc.bottom > hostWinRc.top) {
+                HMONITOR rectMon = MonitorFromRect(&m_lastCaretRect, MONITOR_DEFAULTTONEAREST);
+                HMONITOR hostMon = MonitorFromWindow(activeHostHwnd, MONITOR_DEFAULTTONEAREST);
+                const POINT cachedCaretPt = {m_lastCaretRect.left, m_lastCaretRect.top};
+                if (rectMon != nullptr && hostMon != nullptr && rectMon != hostMon &&
+                    !PtInRect(&hostWinRc, cachedCaretPt)) {
+                    staleCrossMonitor = true;
+                }
+            }
+        }
+        if (!staleCrossMonitor) {
+            return m_lastCaretRect;
+        }
     }
-    HWND hostHwnd = GetFocus();
-    if (!hostHwnd) {
-        hostHwnd = resolveActiveOwnerHwnd();
-    }
+    HWND hostHwnd = activeHostHwnd;
     if (!hostHwnd) {
         hostHwnd = GetForegroundWindow();
     }
@@ -2222,6 +2259,39 @@ STDMETHODIMP KeyKeyTextService::OnSetFocus(ITfDocumentMgr* pdimFocus, ITfDocumen
 // ITfThreadFocusSink
 // ---------------------------------------------------------------------------
 
+void KeyKeyTextService::restoreActiveCompositionPopupsIfFocused(bool allowActiveContextFallback) {
+    if (!m_threadMgr || !m_isProfileActive || m_hasExplicitFocusLoss || m_hasThreadFocusLoss) {
+        return;
+    }
+    if (!m_session || (!m_session->isComposing() && !m_session->isCandidateVisible())) {
+        return;
+    }
+    ITfContext* focusedCtx = getFocusedContext();
+    bool releaseCtx = (focusedCtx != nullptr);
+    if (!focusedCtx && allowActiveContextFallback) {
+        focusedCtx = m_compositionContext ? m_compositionContext : m_activeContext;
+    }
+    if (focusedCtx) {
+        const bool matchesTracked =
+            (!m_compositionContext || m_compositionContext == focusedCtx) &&
+            (!m_activeContext || m_activeContext == focusedCtx);
+        if (matchesTracked) {
+            primeCaretRectFromContext(focusedCtx);
+            const RECT caretRect = m_hasValidCaretRect ? m_lastCaretRect : fallbackCaretRect();
+            KeyKeyStepResult snap = m_session->snapshotState();
+            if (m_usingFloatingInputBuffer && !snap.composingText.empty()) {
+                updateInputBufferPresentation(snap, caretRect);
+            }
+            if (snap.candidateVisible && !snap.candidates.empty()) {
+                updateCandidatePresentation(snap, caretRect);
+            }
+        }
+        if (releaseCtx) {
+            focusedCtx->Release();
+        }
+    }
+}
+
 STDMETHODIMP KeyKeyTextService::OnSetThreadFocus() {
     m_hasThreadFocusLoss = false;
     if (!m_threadMgr || !m_isProfileActive || m_hasExplicitFocusLoss) {
@@ -2237,26 +2307,7 @@ STDMETHODIMP KeyKeyTextService::OnSetThreadFocus() {
     if (m_activeContext) {
         primeInputScopeForContext(m_activeContext);
     }
-    if (hasActiveInput) {
-        ITfContext* focusedCtx = getFocusedContext();
-        if (focusedCtx) {
-            const bool matchesTracked =
-                (!m_compositionContext || m_compositionContext == focusedCtx) &&
-                (!m_activeContext || m_activeContext == focusedCtx);
-            if (matchesTracked) {
-                primeCaretRectFromContext(focusedCtx);
-                const RECT caretRect = m_hasValidCaretRect ? m_lastCaretRect : fallbackCaretRect();
-                KeyKeyStepResult snap = m_session->snapshotState();
-                if (m_usingFloatingInputBuffer && !snap.composingText.empty()) {
-                    updateInputBufferPresentation(snap, caretRect);
-                }
-                if (snap.candidateVisible && !snap.candidates.empty()) {
-                    updateCandidatePresentation(snap, caretRect);
-                }
-            }
-            focusedCtx->Release();
-        }
-    }
+    restoreActiveCompositionPopupsIfFocused(false);
     return S_OK;
 }
 
@@ -2399,12 +2450,13 @@ STDMETHODIMP KeyKeyTextService::OnSetFocus(BOOL fForeground) {
         if (m_isProfileActive) {
             syncFloatingBar(true, false);
             restoreSymbolWindowIfWanted();
+            restoreActiveCompositionPopupsIfFocused(true);
         }
     }
     return S_OK;
 }
 
-void KeyKeyTextService::cleanupForDisabledContext(ITfContext* context) {
+void KeyKeyTextService::cleanupForDisabledContext(ITfContext* context, bool fromReadOnlyCallback) {
     disarmFirstKeyPromotion(true);
     if (m_session) {
         m_session->cancelPendingShiftTap();
@@ -2419,8 +2471,28 @@ void KeyKeyTextService::cleanupForDisabledContext(ITfContext* context) {
         isPunctuationKeyboardVisibleEffective() ||
         isSymbolWindowVisibleEffective();
     if (hasPendingOrActive) {
-        cleanupCompositionForContextSwitch(m_compositionContext ? m_compositionContext : context);
+        cleanupCompositionForContextSwitch(
+            m_compositionContext ? m_compositionContext : context,
+            /*clearPreeditText=*/true,
+            /*forceAsyncWrite=*/fromReadOnlyCallback);
     }
+}
+
+bool KeyKeyTextService::isContextDisabledOrReadOnly(ITfContext* context) const {
+    if (m_threadMgr && IsKeyboardDisabledCompartment(m_threadMgr)) {
+        return true;
+    }
+    if (!context) {
+        return false;
+    }
+    if (IsKeyboardDisabledCompartment(context)) {
+        return true;
+    }
+    TF_STATUS status = {};
+    if (SUCCEEDED(context->GetStatus(&status)) && (status.dwDynamicFlags & TF_SD_READONLY) != 0) {
+        return true;
+    }
+    return false;
 }
 
 bool KeyKeyTextService::isContextDisabledOrPassword(ITfContext* context, bool isKeyUp) {
@@ -2493,9 +2565,13 @@ bool KeyKeyTextService::isContextDisabledOrPassword(ITfContext* context, bool is
             return isPassword;
         }
         // Synchronous read ran cleanly, but the context had no active selection range yet.
-        // Do not misclassify an empty selection as a denied sync lock or spam async probes.
-        scopeProp->Release();
-        return (m_cachedInputScopeContext == context) ? m_cachedInputScopeIsPassword : false;
+        // For non-password or unconfirmed contexts, return immediately without spamming async probes.
+        // If this context currently holds a sticky IS_PASSWORD verdict, fall through to arm one
+        // non-destructive async refresh probe while still returning true (fail-closed) until verified.
+        if (!(m_cachedInputScopeContext == context && m_cachedInputScopeIsPassword)) {
+            scopeProp->Release();
+            return false;
+        }
     }
 
     // Synchronous read was denied or deferred: queue at most one in-flight async read per
@@ -2550,7 +2626,7 @@ bool KeyKeyTextService::isContextDisabledOrPassword(ITfContext* context, bool is
                 selfHolder->setCachedInputScopeContext(ctxHolder.get(), asyncPwd);
                 if (asyncPwd) {
                     KeyKeyTsfDiagLog(L"InputScope", L"async IS_PASSWORD detected; cleaning active composition");
-                    selfHolder->cleanupForDisabledContext(ctxHolder.get());
+                    selfHolder->cleanupForDisabledContext(ctxHolder.get(), true);
                 }
             } else if (selfHolder->m_cachedInputScopeContext != ctxHolder.get()) {
                 // Async read ran cleanly with a valid edit cookie, but the context had no active
@@ -3023,11 +3099,34 @@ STDMETHODIMP KeyKeyTextService::OnCompositionTerminated(TfEditCookie ecWrite, IT
         ITfRange* range = nullptr;
         if (SUCCEEDED(pComposition->GetRange(&range)) && range) {
             ITfContext* rangeCtx = nullptr;
-            if (SUCCEEDED(range->GetContext(&rangeCtx)) && rangeCtx) {
-                clearDisplayAttributes(ecWrite, rangeCtx, range);
+            const bool gotCtx = SUCCEEDED(range->GetContext(&rangeCtx)) && rangeCtx;
+            ITfContext* effCtx = gotCtx ? rangeCtx : (isCurrent ? m_activeContext : nullptr);
+            // Flush any queued async pending commit text directly using msctf.dll's active
+            // ecWrite lock before clearing display attributes and dropping the composition.
+            if (isCurrent && !m_pendingCommitText.empty() &&
+                (m_pendingCommitContext == nullptr || m_pendingCommitContext == effCtx)) {
+                if (SUCCEEDED(range->SetText(
+                        ecWrite,
+                        0,
+                        m_pendingCommitText.c_str(),
+                        static_cast<LONG>(m_pendingCommitText.size())))) {
+                    if (effCtx) {
+                        range->Collapse(ecWrite, TF_ANCHOR_END);
+                        TF_SELECTION sel = {};
+                        sel.range = range;
+                        sel.style.ase = TF_AE_NONE;
+                        sel.style.fInterimChar = FALSE;
+                        effCtx->SetSelection(ecWrite, 1, &sel);
+                    }
+                    m_pendingCommitText.clear();
+                    m_pendingCommitContext = nullptr;
+                }
+            }
+            if (effCtx) {
+                clearDisplayAttributes(ecWrite, effCtx, range);
+            }
+            if (rangeCtx) {
                 rangeCtx->Release();
-            } else if (isCurrent && m_activeContext) {
-                clearDisplayAttributes(ecWrite, m_activeContext, range);
             }
             range->Release();
         }
@@ -3096,27 +3195,30 @@ STDMETHODIMP KeyKeyTextService::OnEndEdit(ITfContext* pic, TfEditCookie ecReadOn
             if (m_session) {
                 m_session->cancelPendingShiftTap();
             }
-            if (pic && (!m_activeContext || m_activeContext == pic)) {
-                ITfReadOnlyProperty* scopeProp = nullptr;
-                if (SUCCEEDED(pic->GetAppProperty(kGUID_PROP_INPUTSCOPE, &scopeProp)) && scopeProp) {
-                    bool endEditPwd = false;
-                    if (ProbeInputScopePropertyWithCookie(ecReadOnly, pic, scopeProp, endEditPwd)) {
-                        ++m_inputScopeGeneration;
-                        setPendingInputScopeProbeContext(nullptr);
-                        setCachedInputScopeContext(pic, endEditPwd);
-                        scopeProp->Release();
-                        if (endEditPwd) {
-                            cleanupForDisabledContext(pic);
-                        }
-                    } else {
-                        scopeProp->Release();
-                        // Selection range could not be evaluated on ecReadOnly (e.g. empty selection
-                        // or TF_INVALID_COOKIE). Never clear an already-confirmed IS_PASSWORD verdict;
-                        // trigger a non-destructive refresh probe that updates the cache only when a
-                        // selection read succeeds.
-                        if (m_threadMgr && !m_hasExplicitFocusLoss && m_pendingInputScopeProbeContext != pic) {
-                            (void)isContextDisabledOrPassword(pic, false);
-                        }
+        }
+        // Probe GUID_PROP_INPUTSCOPE zero-lock using ecReadOnly on EVERY non-own OnEndEdit
+        // (even when selChanged == FALSE, e.g. Chromium switching between two empty [0,0]
+        // inputs in the same tab where OnAttrsChange(GUID_PROP_INPUTSCOPE) fires with selChanged=0).
+        if (pic && (!m_activeContext || m_activeContext == pic || m_cachedInputScopeContext == pic)) {
+            ITfReadOnlyProperty* scopeProp = nullptr;
+            if (SUCCEEDED(pic->GetAppProperty(kGUID_PROP_INPUTSCOPE, &scopeProp)) && scopeProp) {
+                bool endEditPwd = false;
+                if (ProbeInputScopePropertyWithCookie(ecReadOnly, pic, scopeProp, endEditPwd)) {
+                    ++m_inputScopeGeneration;
+                    setPendingInputScopeProbeContext(nullptr);
+                    setCachedInputScopeContext(pic, endEditPwd);
+                    scopeProp->Release();
+                    if (endEditPwd) {
+                        cleanupForDisabledContext(pic, true);
+                    }
+                } else {
+                    scopeProp->Release();
+                    // Selection range could not be evaluated on ecReadOnly (e.g. empty selection
+                    // or TF_INVALID_COOKIE). Never clear an already-confirmed IS_PASSWORD verdict;
+                    // trigger a non-destructive refresh probe that updates the cache only when a
+                    // selection read succeeds.
+                    if (m_threadMgr && !m_hasExplicitFocusLoss && m_pendingInputScopeProbeContext != pic) {
+                        (void)isContextDisabledOrPassword(pic, false);
                     }
                 }
             }
@@ -3258,6 +3360,17 @@ STDMETHODIMP KeyKeyTextService::OnChange(REFGUID rguid) {
     }
 
     if (wantAlpha == m_session->isAlphanumericMode() && wantFull == m_session->isFullWidthMode()) {
+        return S_OK;
+    }
+
+    if (wantAlpha && !m_session->isAlphanumericMode() &&
+        (isOpenClose || wantFull == m_session->isFullWidthMode()) &&
+        isContextDisabledOrReadOnly(m_activeContext)) {
+        KeyKeyTsfDiagLog(
+            L"OnChange",
+            L"ignored transient alphanumeric flip (isOpenClose=%d, val=%ld) on disabled/read-only context",
+            isOpenClose ? 1 : 0,
+            val);
         return S_OK;
     }
 
@@ -3513,7 +3626,24 @@ HRESULT KeyKeyTextService::applyStepResult(ITfContext* context, const KeyKeyStep
          m_usingFloatingInputBuffer);
 
     if (!needsEdit) {
-        if (context && m_pendingAsyncEditCount == 0) {
+        const bool isPureNoOp =
+            !effectiveResult.handled &&
+            !effectiveResult.stateChanged &&
+            effectiveResult.committedText.empty() &&
+            m_pendingCommitText.empty() &&
+            !effectiveResult.openSymbolWindow &&
+            !effectiveResult.openPunctuationKeyboard &&
+            effectiveResult.statusToastBody.empty() &&
+            effectiveResult.toolTipText.empty() &&
+            !effectiveResult.beep;
+        if (isPureNoOp) {
+            m_lastEditHr = S_OK;
+            return S_OK;
+        }
+        // State-mutating cancellation (e.g. Escape/Backspace clearing an unstarted async edit)
+        // must unconditionally advance m_editGeneration even while m_pendingAsyncEditCount > 0
+        // so the superseded async callback cannot resurrect cancelled preedit or candidates.
+        if (context) {
             ++m_editGeneration;
         }
         updateCandidatePresentation(effectiveResult, caretRect);
@@ -3687,6 +3817,12 @@ HRESULT KeyKeyTextService::applyStepResult(ITfContext* context, const KeyKeyStep
             state->selfForAsyncCount = selfHolder;
             ++m_pendingAsyncEditCount;
             hrEditOutcome = TF_S_ASYNC;
+            if (!m_hasThreadFocusLoss && !m_hasExplicitFocusLoss &&
+                (!m_activeContext || m_activeContext == context) &&
+                m_pendingInputScopeProbeContext != context) {
+                const RECT syncAsyncAnchor = m_hasValidCaretRect ? m_lastCaretRect : caretRect;
+                updateCandidatePresentation(effectiveResult, syncAsyncAnchor);
+            }
             KeyKeyTsfDiagLog(L"EditSession", L"deferred sync edit returned TF_S_ASYNC (pending=%d)", m_pendingAsyncEditCount);
         } else {
             const HRESULT hrSyncFail = FAILED(hrReq) ? hrReq : (FAILED(hrSession) ? hrSession : E_FAIL);
@@ -3782,6 +3918,12 @@ HRESULT KeyKeyTextService::applyStepResult(ITfContext* context, const KeyKeyStep
                     } else if (SUCCEEDED(hrReqAsync) && (hrAsync == TF_S_ASYNC || SUCCEEDED(hrAsync))) {
                         asyncState->asyncPhase = true;
                         hrEditOutcome = TF_S_ASYNC;
+                        if (!m_hasThreadFocusLoss && !m_hasExplicitFocusLoss &&
+                            (!m_activeContext || m_activeContext == context) &&
+                            m_pendingInputScopeProbeContext != context) {
+                            const RECT syncAsyncAnchor = m_hasValidCaretRect ? m_lastCaretRect : caretRect;
+                            updateCandidatePresentation(effectiveResult, syncAsyncAnchor);
+                        }
                         KeyKeyTsfDiagLog(L"EditSession", L"queued TF_ES_ASYNCDONTCARE fallback (pending=%d)", m_pendingAsyncEditCount);
                     } else {
                         asyncState->releaseAsyncCount();
@@ -4635,13 +4777,19 @@ void KeyKeyTextService::updateCandidatePresentation(const KeyKeyStepResult& resu
                         m_uiElementActive = true;
                         BOOL elemShown = TRUE;
                         m_uiElement->IsShown(&elemShown);
-                        m_hostWantsUiElementWindow = (showWindow != FALSE) && (elemShown != FALSE);
+                        // Only honor BeginUIElement's *pbShow=FALSE suppression in UIElement-only
+                        // (UILess) hosts so 3rd-party desktop ITfUIElementSinks (overlays, RDP,
+                        // accessibility hooks) cannot hijack standard desktop CandidateWindows,
+                        // while always honoring explicit ITfUIElement::Show(FALSE/TRUE) calls.
+                        const bool honorBeginShowFlag = (m_activateFlags & TF_TMF_UIELEMENTENABLEDONLY) != 0;
+                        m_hostWantsUiElementWindow = (!honorBeginShowFlag || (showWindow != FALSE)) && (elemShown != FALSE);
                         if (!m_hostWantsUiElementWindow) {
                             KeyKeyTsfDiagLog(
                                 L"UIElement",
-                                L"host suppressed own CandidateWindow (showWindow=%d, elemShown=%d)",
+                                L"host suppressed own CandidateWindow (showWindow=%d, elemShown=%d, activateFlags=0x%08X)",
                                 showWindow != FALSE ? 1 : 0,
-                                elemShown != FALSE ? 1 : 0);
+                                elemShown != FALSE ? 1 : 0,
+                                static_cast<unsigned>(m_activateFlags));
                         }
                     }
                     uiMgr->Release();

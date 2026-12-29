@@ -869,9 +869,10 @@ namespace KeyKeyPreferences
                 Directory.CreateDirectory(destDir);
                 string destPath = Path.Combine(destDir, info.FileName);
 
-                // Write UTF-8 directly into DataTables\Generic so NTFS inherits the folder's
-                // narrowed AppContainer Read+Execute DACL & Medium integrity level (LEARNINGS #1).
-                File.WriteAllText(destPath, normalizedUtf8, new UTF8Encoding(false));
+                // Atomically write UTF-8 via extension-preserving sibling temp inside DataTables\Generic
+                // so NTFS inherits the folder's AppContainer RX DACL and concurrent TSF readers never
+                // observe a half-written .cin file.
+                PlistStore.WriteTextAtomic(destPath, normalizedUtf8);
                 info.FilePath = destPath;
 
                 // Ensure the newly installed module is not suppressed in ModulesSuppressedFromUI.

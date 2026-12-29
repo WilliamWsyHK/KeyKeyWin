@@ -241,6 +241,7 @@ private:
     uint32_t m_reloadGenWriteHigh = 0;
     uint32_t m_reloadGenSize = 0;
     uint64_t m_lastFastCheckTickMs = 0;
+    std::vector<KeyKeyEngineSession*> m_sessions;
 };
 
 class KeyKeyEngineSession {
@@ -306,6 +307,7 @@ public:
     KeyKeyStepResult selectInputMethodWithToast(const std::string& identifier);
 
 private:
+    friend class KeyKeyEngineRuntime;
     KeyKeyStepResult populateSnapshotLocked(bool handled) const;
     std::wstring toFullWidthAscii(char c) const;
     bool shouldPassThroughWhenIdle(UINT vk, bool ctrl, bool alt, bool win, bool shift) const;

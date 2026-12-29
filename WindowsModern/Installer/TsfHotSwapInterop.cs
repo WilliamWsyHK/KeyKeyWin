@@ -717,15 +717,55 @@ namespace KeyKeyWinNative
                     if (Directory.Exists(userKeyKeyDir))
                     {
                         string candidate = Path.Combine(userKeyKeyDir, EvictActiveMarkerFileName);
-                        using (var fs = new FileStream(candidate, FileMode.Create, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete))
-                        using (var sw = new StreamWriter(fs, new UTF8Encoding(false)))
-                        {
-                            sw.Write(DateTime.UtcNow.Ticks.ToString());
-                        }
+                        WriteUtf8MarkerAtomic(candidate, DateTime.UtcNow.Ticks.ToString(CultureInfo.InvariantCulture));
                         markerPath = candidate;
                     }
                 }
                 catch { }
+            }
+        }
+
+        private static int s_atomicMarkerSeq = 0;
+
+        // Self-contained atomic UTF-8 marker writer (compiles standalone under Add-Type with zero PlistStore dependency).
+        private static void WriteUtf8MarkerAtomic(string targetPath, string content)
+        {
+            if (string.IsNullOrWhiteSpace(targetPath))
+            {
+                throw new ArgumentException("Target marker path is empty.", "targetPath");
+            }
+            string dir = Path.GetDirectoryName(targetPath);
+            if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
+            {
+                Directory.CreateDirectory(dir);
+            }
+            int seq = Interlocked.Increment(ref s_atomicMarkerSeq);
+            string ext = Path.GetExtension(targetPath);
+            string fileName = Path.GetFileName(targetPath);
+            string stem = Path.GetFileNameWithoutExtension(targetPath);
+            string tmpName = !string.IsNullOrEmpty(ext) && !string.IsNullOrEmpty(stem)
+                ? stem + ".tmp." + GetCurrentProcessId().ToString(CultureInfo.InvariantCulture) + "." + seq.ToString(CultureInfo.InvariantCulture) + ext
+                : fileName + "." + GetCurrentProcessId().ToString(CultureInfo.InvariantCulture) + "." + seq.ToString(CultureInfo.InvariantCulture) + ".tmp";
+            string tmpPath = string.IsNullOrEmpty(dir) ? tmpName : Path.Combine(dir, tmpName);
+            try
+            {
+                File.WriteAllText(tmpPath, content ?? string.Empty, new UTF8Encoding(false));
+                if (!MoveFileExRename(tmpPath, targetPath, 0x1 /*MOVEFILE_REPLACE_EXISTING*/))
+                {
+                    if (File.Exists(targetPath))
+                    {
+                        File.Replace(tmpPath, targetPath, null, true);
+                    }
+                    else
+                    {
+                        File.Move(tmpPath, targetPath);
+                    }
+                }
+            }
+            catch
+            {
+                try { if (File.Exists(tmpPath)) File.Delete(tmpPath); } catch { }
+                throw;
             }
         }
 
@@ -1008,6 +1048,19 @@ namespace KeyKeyWinNative
                             }
                             try { CoFreeUnusedLibrariesEx(0, 0); } catch { }
                             WakeSessionGuiThreadsForHotSwap();
+                            // Bounded settle passes give shell tray COM proxies time to drop their
+                            // final references before ReactivateKeyKeyTip loads the new runtime DLL.
+                            for (int settlePass = 0; settlePass < 2; ++settlePass)
+                            {
+                                Thread.Sleep(80);
+                                WakeSessionGuiThreadsForHotSwap();
+                                lock (s_tipMutationGate)
+                                {
+                                    if (Interlocked.CompareExchange(ref fallbackClaimed, 0, 0) != 0) return;
+                                    try { profMgr.ReleaseInputProcessor(ref clsid, TfRipFlagFreeUnusedLibraries); } catch { }
+                                }
+                                try { CoFreeUnusedLibrariesEx(0, 0); } catch { }
+                            }
                         }
                     }
                     catch { }
@@ -3290,7 +3343,7 @@ namespace KeyKeyWinNative
             t.IsBackground = true;
             t.SetApartmentState(ApartmentState.STA);
             t.Start();
-            if (!t.Join(15000))
+            if (!t.Join(60000))
             {
                 throw new TimeoutException("STA COM operation timed out.");
             }
@@ -5132,7 +5185,7 @@ namespace KeyKeyWinNative
                         try
                         {
                             string evictFile = Path.Combine(dirs[i], ".keykey_evicted");
-                            File.WriteAllText(evictFile, "1", new UTF8Encoding(false));
+                            WriteUtf8MarkerAtomic(evictFile, "1");
                             GrantFileSidAccess(evictFile, AppPackagesSid, FileSystemRights.ReadAndExecute | FileSystemRights.Synchronize, false);
                         }
                         catch { }

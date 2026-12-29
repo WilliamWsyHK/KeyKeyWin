@@ -703,8 +703,16 @@ LRESULT PunctuationKeyboardWindow::handleMessage(HWND hwnd, UINT msg, WPARAM wp,
             int height = 0;
             computeLayout(newDpi, width, height);
             const auto* suggested = reinterpret_cast<const RECT*>(lp);
-            int x = suggested ? suggested->left : 0;
-            int y = suggested ? suggested->top : 0;
+            RECT curRc = {};
+            int x = 0;
+            int y = 0;
+            if (suggested) {
+                x = suggested->left;
+                y = suggested->top;
+            } else if (GetWindowRect(hwnd, &curRc)) {
+                x = curRc.left;
+                y = curRc.top;
+            }
             SetWindowPos(hwnd, HWND_TOPMOST, x, y, width, height, SWP_NOACTIVATE | SWP_NOZORDER);
             render();
         }

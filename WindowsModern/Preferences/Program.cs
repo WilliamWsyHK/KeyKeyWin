@@ -14,9 +14,9 @@ using System.Windows.Forms;
 [assembly: AssemblyCompany("KeyKeyWin")]
 [assembly: AssemblyProduct("KeyKey for Windows 11")]
 [assembly: AssemblyCopyright("KeyKeyWin created by Keith Li. MIT License.")]
-[assembly: AssemblyVersion("1.1.0.0")]
-[assembly: AssemblyFileVersion("1.1.0.0")]
-[assembly: AssemblyInformationalVersion("1.1.0-win11-2026")]
+[assembly: AssemblyVersion("1.1.1.0")]
+[assembly: AssemblyFileVersion("1.1.1.0")]
+[assembly: AssemblyInformationalVersion("1.1.1-win11-2026")]
 
 namespace KeyKeyPreferences
 {
@@ -28,6 +28,76 @@ namespace KeyKeyPreferences
         private const uint SMTO_ABORTIFHUNG = 0x0002;
         internal static readonly IntPtr IpcMagic = new IntPtr(0x4B4B5052); // 'KKPR'
         internal const string WindowPropTag = "KeyKeyWin.Preferences.WindowTag";
+        private static readonly Guid ClsidTfThreadMgr = new Guid("529A9E6B-6587-4F23-AB9E-9C7D683E3C50");
+        private const uint TfTmaeNoActivateTip = 0x00000001u;
+
+        [ComImport, Guid("0AB198EF-6477-4EE8-8812-6780EDB82D5E"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface ITfThreadMgr2
+        {
+            [PreserveSig] int Activate(out uint ptid);
+            [PreserveSig] int Deactivate();
+            [PreserveSig] int CreateDocumentMgr(out IntPtr ppdim);
+            [PreserveSig] int EnumDocumentMgrs(out IntPtr ppenum);
+            [PreserveSig] int GetFocus(out IntPtr ppdimFocus);
+            [PreserveSig] int SetFocus(IntPtr pdimFocus);
+            [PreserveSig] int IsThreadFocus([MarshalAs(UnmanagedType.Bool)] out bool pfThreadFocus);
+            [PreserveSig] int GetFunctionProvider(ref Guid clsid, out IntPtr ppFuncProv);
+            [PreserveSig] int EnumFunctionProviders(out IntPtr ppenum);
+            [PreserveSig] int GetGlobalCompartment(out IntPtr ppCompMgr);
+            [PreserveSig] int ActivateEx(out uint ptid, uint dwFlags);
+            [PreserveSig] int GetActiveFlags(out uint lpdwFlags);
+        }
+
+        private sealed class HermeticNoTipTsfScope : IDisposable
+        {
+            private readonly string _prevUserDir;
+            private ITfThreadMgr2 _tm;
+            private bool _activated;
+
+            public HermeticNoTipTsfScope(string isolatedUserDir)
+            {
+                _prevUserDir = Environment.GetEnvironmentVariable("KEYKEYWIN_USER_DIR");
+                if (!string.IsNullOrEmpty(isolatedUserDir))
+                {
+                    Environment.SetEnvironmentVariable("KEYKEYWIN_USER_DIR", isolatedUserDir);
+                }
+                try
+                {
+                    Type tmType = Type.GetTypeFromCLSID(ClsidTfThreadMgr, false);
+                    if (tmType != null)
+                    {
+                        _tm = Activator.CreateInstance(tmType) as ITfThreadMgr2;
+                        if (_tm != null)
+                        {
+                            uint tid;
+                            if (_tm.ActivateEx(out tid, TfTmaeNoActivateTip) == 0)
+                            {
+                                _activated = true;
+                            }
+                        }
+                    }
+                }
+                catch
+                {
+                    // Non-fatal on minimal headless environments lacking msctf.dll.
+                }
+            }
+
+            public void Dispose()
+            {
+                if (_tm != null)
+                {
+                    if (_activated)
+                    {
+                        try { _tm.Deactivate(); } catch { }
+                        _activated = false;
+                    }
+                    try { Marshal.ReleaseComObject(_tm); } catch { }
+                    _tm = null;
+                }
+                Environment.SetEnvironmentVariable("KEYKEYWIN_USER_DIR", _prevUserDir);
+            }
+        }
 
         private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
 
@@ -309,48 +379,68 @@ namespace KeyKeyPreferences
             }
         }
 
-        private static void WarmUpWinFormsAndGdiHost()
+        private static void WarmUpWinFormsAndGdiHost(string systemDb)
         {
-            // Isolate one-time headless Windows Server cold-start initialization (GDI+, CJK FontCache,
-            // SystemEvents, OleInitialize/RegisterDragDrop, and first top-level HWND + DoEvents) from
-            // the PreferencesForm lazy-construction timing check.
+            // Isolate one-time headless Windows cold-start initialization (GDI+, CJK FontCache,
+            // System.Xml JIT, embedded Icon decode, SystemEvents, OleInitialize/RegisterDragDrop,
+            // comctl32/uxtheme WinForms control classes, DataGridView, and PreferencesForm RyuJIT)
+            // from the cold-directory PreferencesForm lazy-construction timing check.
             var warmSw = Stopwatch.StartNew();
-            using (var warmBmp = new System.Drawing.Bitmap(16, 16, System.Drawing.Imaging.PixelFormat.Format32bppArgb))
-            using (var warmG = System.Drawing.Graphics.FromImage(warmBmp))
-            using (var warmFont = WinFormsDpiHelper.CreateFont("Microsoft JhengHei UI", 9.5f, 1.0f, System.Drawing.FontStyle.Regular))
+            string warmDir = Path.Combine(
+                Path.GetTempPath(),
+                "KeyKeyPrefJitWarm_" + Process.GetCurrentProcess().Id + "_" + Guid.NewGuid().ToString("N"));
+            string prevUserDir = Environment.GetEnvironmentVariable("KEYKEYWIN_USER_DIR");
+            try
             {
-                warmG.DrawString("\u7CB5", warmFont, System.Drawing.Brushes.Black, 0f, 0f);
-                TextRenderer.MeasureText("\u7CB5", warmFont);
+                Directory.CreateDirectory(warmDir);
+                Environment.SetEnvironmentVariable("KEYKEYWIN_USER_DIR", warmDir);
+                using (var warmDgv = new DataGridView())
+                {
+                    var _ = warmDgv.Columns;
+                }
+                using (var warmPrefForm = new PreferencesForm(warmDir, systemDb, false))
+                {
+                    try
+                    {
+                        WinFormsDpiHelper.PrepareOffScreenForLayoutTest(warmPrefForm);
+                    }
+                    finally
+                    {
+                        warmPrefForm.Hide();
+                    }
+                }
             }
-            using (var warmForm = new Form { AllowDrop = true, Text = "Warmup", Size = new System.Drawing.Size(64, 64) })
+            finally
             {
+                Environment.SetEnvironmentVariable("KEYKEYWIN_USER_DIR", prevUserDir);
                 try
                 {
-                    WinFormsDpiHelper.PrepareOffScreenForLayoutTest(warmForm);
+                    if (Directory.Exists(warmDir))
+                        Directory.Delete(warmDir, true);
                 }
-                finally
-                {
-                    warmForm.Hide();
-                }
+                catch { }
             }
             warmSw.Stop();
-            Console.WriteLine("[SelfTest] WinForms/GDI+ host warmup: " + warmSw.ElapsedMilliseconds + " ms");
+            Console.WriteLine("[SelfTest] WinForms/GDI+/RyuJIT host warmup: " + warmSw.ElapsedMilliseconds + " ms");
         }
 
         private static int RunSelfTest(string isolatedDir)
         {
+            using (new HermeticNoTipTsfScope(isolatedDir))
             try
             {
+                string systemDb = PlistStore.ResolveSystemDbPath();
+                string userDb = Path.Combine(isolatedDir, "OVIMMandarinPackage", "SmartMandarinUserData.db");
+
+                // 0. Warm one-time OS/WinForms/GDI+/RyuJIT host services in a disposable temp dir,
+                //    then recreate isolatedDir fresh and measure cold-directory PreferencesForm
+                //    construction + handle creation while verifying lazy Tab 5/6 loading.
+                WarmUpWinFormsAndGdiHost(systemDb);
+
                 if (Directory.Exists(isolatedDir))
                     Directory.Delete(isolatedDir, true);
                 Directory.CreateDirectory(isolatedDir);
 
-                string systemDb = PlistStore.ResolveSystemDbPath();
-                string userDb = Path.Combine(isolatedDir, "OVIMMandarinPackage", "SmartMandarinUserData.db");
-
-                // 0. Warm one-time OS/WinForms/GDI+ host services, then measure PreferencesForm construction
-                //    + handle creation and verify lazy Tab 5/6 loading.
-                WarmUpWinFormsAndGdiHost();
                 var coldSw = Stopwatch.StartNew();
                 using (var coldForm = new PreferencesForm(isolatedDir, systemDb, false))
                 {
@@ -1268,6 +1358,7 @@ namespace KeyKeyPreferences
         private static int RunDumpUiPngs(string outDir)
         {
             string tempDir = Path.Combine(Path.GetTempPath(), "KeyKeyPrefsPngDump_" + Process.GetCurrentProcess().Id);
+            using (new HermeticNoTipTsfScope(tempDir))
             try
             {
                 if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);

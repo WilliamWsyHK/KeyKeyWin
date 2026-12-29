@@ -106,10 +106,15 @@ const wchar_t* WhitelistedPrefArgs(UiHostPrefTarget target, bool& outValid) {
 struct ChildPidMatch {
     DWORD targetPid = 0;
     bool found = false;
+    int scanned = 0;
 };
 
 BOOL CALLBACK MatchDirectChildPidProc(HWND child, LPARAM lp) {
     auto* st = reinterpret_cast<ChildPidMatch*>(lp);
+    if (!st || st->found || st->scanned >= 256) {
+        return FALSE;
+    }
+    ++st->scanned;
     DWORD pid = 0;
     GetWindowThreadProcessId(child, &pid);
     if (pid == st->targetPid) {
@@ -131,16 +136,12 @@ bool IsClientForegroundOrHosted(DWORD clientPid) {
         if (fgPid == clientPid || fgPid == selfPid) {
             return true;
         }
-        // Universal UWP ApplicationFrameWindow check: only ApplicationFrameWindow hosts a child
-        // UWP CoreWindow owned by clientPid (skip EnumChildWindows for Win32/Chromium/Electron hosts).
-        wchar_t fgClass[32] = {};
-        if (GetClassNameW(fg, fgClass, ARRAYSIZE(fgClass)) > 0 &&
-            _wcsicmp(fgClass, L"ApplicationFrameWindow") == 0) {
-            ChildPidMatch match = {clientPid, false};
-            EnumChildWindows(fg, &MatchDirectChildPidProc, reinterpret_cast<LPARAM>(&match));
-            if (match.found) {
-                return true;
-            }
+        // Bounded child-PID scan for ANY multi-process top-level frame (UWP ApplicationFrameWindow,
+        // Windows 11 shell islands, WebView2/Electron/Office out-of-process child HWNDs).
+        ChildPidMatch match = {clientPid, false, 0};
+        EnumChildWindows(fg, &MatchDirectChildPidProc, reinterpret_cast<LPARAM>(&match));
+        if (match.found) {
+            return true;
         }
     }
     GUITHREADINFO gti = {};
@@ -626,7 +627,7 @@ private:
                     m_activeClientPid == senderPid &&
                     IsWindow(m_activeClientHwnd) &&
                     (m_candidateWindow.isVisible() || m_inputBufferWindow.isVisible())) {
-                    return 1;
+                    return 0;
                 }
                 bindActiveClient(senderHwnd, senderPid);
                 m_menuSnapshot = std::move(menuSnap);

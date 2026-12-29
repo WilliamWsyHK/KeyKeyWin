@@ -1294,8 +1294,16 @@ LRESULT SymbolWindow::handleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             int newW = 0, newH = 0;
             computePreferredSize(newDpi, newW, newH);
             const auto* suggested = reinterpret_cast<const RECT*>(lp);
-            int x = suggested ? suggested->left : 0;
-            int y = suggested ? suggested->top : 0;
+            RECT curRc = {};
+            int x = 0;
+            int y = 0;
+            if (suggested) {
+                x = suggested->left;
+                y = suggested->top;
+            } else if (GetWindowRect(hwnd, &curRc)) {
+                x = curRc.left;
+                y = curRc.top;
+            }
             computeLayoutForSize(newW, newH, newDpi);
             SetWindowPos(hwnd, HWND_TOPMOST, x, y, newW, newH, SWP_NOACTIVATE | SWP_NOZORDER);
             render();

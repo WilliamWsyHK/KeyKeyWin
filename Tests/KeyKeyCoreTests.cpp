@@ -6513,6 +6513,103 @@ int main(int argc, char* argv[]) {
         sMix->deactivate();
     }
 
+    // 45. v1.1.1 Real Cooked `Generic-Relaxhk-cin` Word-Selector Continuity & `VK_F2` Associated Dismiss
+    {
+        std::filesystem::path u45 = tempUser / "v111_relaxhk_real_klm";
+        std::filesystem::create_directories(u45, ec);
+        {
+            std::ofstream pl(u45 / "com.keykeywin.KeyKey.plist", std::ios::binary);
+            pl << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+               << "<plist version=\"1.0\"><dict>\n"
+               << "  <key>PrimaryInputMethod</key><string>Generic-Relaxhk-cin</string>\n"
+               << "  <key>EnableEnglishTranslation</key><string>false</string>\n"
+               << "  <key>AssociatedPhraseMode</key><string>Cantonese</string>\n"
+               << "  <key>ActivatedAroundFilters</key><array><string>AssociatedPhrase</string></array>\n"
+               << "</dict></plist>\n";
+        }
+        {
+            std::ofstream gpl(u45 / "com.keykeywin.KeyKey.Generic-Relaxhk-cin.plist", std::ios::binary);
+            gpl << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+                << "<plist version=\"1.0\"><dict>\n"
+                << "  <key>ComposeWhileTyping</key><string>true</string>\n"
+                << "  <key>MaximumRadicalLength</key><string>20</string>\n"
+                << "  <key>ClearReadingBufferAtCompositionError</key><string>false</string>\n"
+                << "  <key>UseSpaceAsFirstCandidateSelectionKey</key><string>false</string>\n"
+                << "</dict></plist>\n";
+        }
+        KeyKeyEngineRuntime rt45(dataDir, u45.wstring(), "zh_HK", false);
+        Expect(rt45.isInitialized(), "Section 45: Cooked KLM runtime initialized for Generic-Relaxhk-cin v1.1.1 test");
+        auto s45 = rt45.createSession();
+        Expect(s45 != nullptr, "Section 45: Session created");
+        if (s45) {
+            s45->activate();
+            BYTE plain45[256] = {};
+
+            // (a) "cheung": 'c' stays closed (len < 2, no 1-char exact), then 'ch' -> 'che' -> 'cheu' -> 'cheun' -> 'cheung'
+            //     must keep candidateVisible == true across every intermediate prefix gap!
+            const UINT cheungKeys[] = {'C', 'H', 'E', 'U', 'N', 'G'};
+            for (size_t i = 0; i < 6; ++i) {
+                auto st = s45->handleVirtualKey(cheungKeys[i], 0, plain45, false, false);
+                Expect(st.handled && !st.beep, "Section 45: Relaxhk 'cheung' key handled cleanly without beep");
+                if (i == 0) {
+                    Expect(!st.candidateVisible, "Section 45: Relaxhk 1-char non-exact 'c' stays closed");
+                } else {
+                    Expect(st.candidateVisible && !st.candidates.empty(),
+                           "Section 45: Relaxhk 'cheung' keeps candidateVisible alive at step " + std::to_string(i));
+                }
+            }
+            s45->handleVirtualKey(VK_ESCAPE, 0, plain45, false, false);
+
+            // (b) "jeung": 'j' stays closed, then 'je' -> 'jeu' -> 'jeun' -> 'jeung' keeps candidateVisible alive.
+            const UINT jeungKeys[] = {'J', 'E', 'U', 'N', 'G'};
+            for (size_t i = 0; i < 5; ++i) {
+                auto st = s45->handleVirtualKey(jeungKeys[i], 0, plain45, false, false);
+                Expect(st.handled && !st.beep, "Section 45: Relaxhk 'jeung' key handled cleanly without beep");
+                if (i == 0) {
+                    Expect(!st.candidateVisible, "Section 45: Relaxhk 1-char non-exact 'j' stays closed");
+                } else {
+                    Expect(st.candidateVisible && !st.candidates.empty(),
+                           "Section 45: Relaxhk 'jeung' keeps candidateVisible alive at step " + std::to_string(i));
+                }
+            }
+            s45->handleVirtualKey(VK_ESCAPE, 0, plain45, false, false);
+
+            // (c) Idle dead letters Q/Z/I beep with empty buffer so immediate "ngo" opens candidates containing 我.
+            for (UINT deadVk : {UINT('Q'), UINT('Z'), UINT('I')}) {
+                auto st = s45->handleVirtualKey(deadVk, 0, plain45, false, false);
+                Expect(st.handled && st.beep && !s45->isComposing() && st.composingText.empty(),
+                       "Section 45: Relaxhk idle dead key beeps with empty buffer");
+            }
+            KeyKeyStepResult ngoSt;
+            for (UINT vk : {UINT('N'), UINT('G'), UINT('O')}) {
+                ngoSt = s45->handleVirtualKey(vk, 0, plain45, false, false);
+            }
+            bool hasWo = std::find(ngoSt.allCandidates.begin(), ngoSt.allCandidates.end(), L"\u6211") !=
+                         ngoSt.allCandidates.end();
+            Expect(ngoSt.candidateVisible && hasWo,
+                   "Section 45: Relaxhk 'ngo' immediately opens candidates containing 我 after idle dead keys");
+
+            // (d) Mid-word dead key 'Q' ("ngoq") beeps in-place while preserving "ngo" and 我!
+            auto typoSt = s45->handleVirtualKey('Q', 0, plain45, false, false);
+            bool stillHasWo = std::find(typoSt.allCandidates.begin(), typoSt.allCandidates.end(), L"\u6211") !=
+                              typoSt.allCandidates.end();
+            Expect(typoSt.handled && typoSt.beep && typoSt.candidateVisible &&
+                       typoSt.composingText == L"ngo" && stillHasWo,
+                   "Section 45: Relaxhk 'ngo'+'q' beeps in-place without closing CandidateWindow");
+
+            // (e) Selecting 我 opens CandidateState::Associated; unhandled VK_F2 dismisses Associated and passes through.
+            auto pickWo = s45->handleVirtualKey('1', 0, plain45, false, false);
+            Expect(pickWo.handled && !pickWo.committedText.empty() &&
+                       !s45->isComposing() && pickWo.candidateVisible,
+                   "Section 45: Selecting candidate opens Cantonese AssociatedPhrase popup");
+            auto f2Probe = s45->handleVirtualKey(VK_F2, 0, plain45, false, true);
+            Expect(!f2Probe.handled && !s45->isCandidateVisible(),
+                   "Section 45: Unhandled VK_F2 dismisses CandidateState::Associated and passes through");
+
+            s45->deactivate();
+        }
+    }
+
     std::filesystem::remove_all(tempUser, ec);
 
     if (g_failures > 0) {

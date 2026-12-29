@@ -636,8 +636,13 @@ public:
     bool emptySelection = false;
     ITfTextLayoutSink* layoutSink = nullptr;
     ITfTextEditSink* textEditSink = nullptr;
+    ITfComposition* lastStartedComposition = nullptr;
 
     ~MockEditableTfContext() {
+        if (lastStartedComposition) {
+            lastStartedComposition->Release();
+            lastStartedComposition = nullptr;
+        }
         if (layoutSink) {
             layoutSink->Release();
             layoutSink = nullptr;
@@ -796,7 +801,13 @@ public:
             *ppComposition = nullptr;
             return S_OK;
         }
-        *ppComposition = new MockTfComposition(&backend);
+        auto* comp = new MockTfComposition(&backend);
+        if (lastStartedComposition) {
+            lastStartedComposition->Release();
+        }
+        lastStartedComposition = comp;
+        lastStartedComposition->AddRef();
+        *ppComposition = comp;
         return S_OK;
     }
     STDMETHODIMP EnumCompositions(IEnumITfCompositionView**) override { return E_NOTIMPL; }
@@ -1260,6 +1271,30 @@ private:
     volatile LONG m_ref = 1;
     ITfThreadMgr* m_inner = nullptr;
 };
+
+HRESULT ActivateRealThreadMgrHermetic(ITfThreadMgr* tm, TfClientId* outTid) {
+    if (!tm || !outTid) {
+        return E_INVALIDARG;
+    }
+    *outTid = TF_CLIENTID_NULL;
+    ITfThreadMgr2* tm2 = nullptr;
+    if (SUCCEEDED(tm->QueryInterface(IID_ITfThreadMgr2, reinterpret_cast<void**>(&tm2))) && tm2) {
+        HRESULT hr = tm2->ActivateEx(outTid, TF_TMAE_NOACTIVATETIP);
+        tm2->Release();
+        if (SUCCEEDED(hr) && *outTid != TF_CLIENTID_NULL) {
+            return hr;
+        }
+    }
+    ITfThreadMgrEx* tmEx = nullptr;
+    if (SUCCEEDED(tm->QueryInterface(IID_ITfThreadMgrEx, reinterpret_cast<void**>(&tmEx))) && tmEx) {
+        HRESULT hr = tmEx->ActivateEx(outTid, TF_TMAE_NOACTIVATETIP);
+        tmEx->Release();
+        if (SUCCEEDED(hr) && *outTid != TF_CLIENTID_NULL) {
+            return hr;
+        }
+    }
+    return tm->Activate(outTid);
+}
 
 bool SaveWicBitmapToPng(IWICImagingFactory* wic, IWICBitmap* bmp, const std::filesystem::path& outPath) {
     if (!wic || !bmp) return false;
@@ -2346,7 +2381,23 @@ int main(int argc, char* argv[]) {
         std::wstring testClass = KeyKeyEngineRuntime::Utf8ToWide(argv[2]);
         return RunLpacUiHostChild(testClass, std::atoi(argv[3]), std::atoi(argv[4]));
     }
-    if (argc < 3) {
+    if (argc < 3 || argv[1][0] == '-' || argv[2][0] == '-') {
+        std::cerr << "Usage: KeyKeyTsfTests <path_to_KeyKeyTSF_dll> <cooked_data_dir> [--dump-ui-audit <out_dir>]" << std::endl;
+        return 1;
+    }
+
+    std::wstring dllPath = KeyKeyEngineRuntime::Utf8ToWide(argv[1]);
+    std::wstring dataDir = KeyKeyEngineRuntime::Utf8ToWide(argv[2]);
+    std::error_code preEc;
+    if (!std::filesystem::is_regular_file(dllPath, preEc)) {
+        std::cerr << "Error: TSF DLL not found at: " << argv[1] << std::endl;
+        std::cerr << "Usage: KeyKeyTsfTests <path_to_KeyKeyTSF_dll> <cooked_data_dir> [--dump-ui-audit <out_dir>]" << std::endl;
+        return 1;
+    }
+    const auto klmPath = std::filesystem::path(dataDir) / L"Databases" / L"KeyKeyLexicon.klm";
+    const auto dbPath = std::filesystem::path(dataDir) / L"Databases" / L"KeyKey.db";
+    if (!std::filesystem::is_regular_file(klmPath, preEc) && !std::filesystem::is_regular_file(dbPath, preEc)) {
+        std::cerr << "Error: Cooked lexicon not found under data dir: " << argv[2] << std::endl;
         std::cerr << "Usage: KeyKeyTsfTests <path_to_KeyKeyTSF_dll> <cooked_data_dir> [--dump-ui-audit <out_dir>]" << std::endl;
         return 1;
     }
@@ -2363,8 +2414,6 @@ int main(int argc, char* argv[]) {
     BYTE cleanThreadKeys[256] = {};
     SetKeyboardState(cleanThreadKeys);
 
-    std::wstring dllPath = KeyKeyEngineRuntime::Utf8ToWide(argv[1]);
-    std::wstring dataDir = KeyKeyEngineRuntime::Utf8ToWide(argv[2]);
     std::filesystem::path uiAuditOutDir;
     for (int i = 3; i < argc; ++i) {
         if (std::string(argv[i]) == "--dump-ui-audit" && i + 1 < argc) {
@@ -2396,6 +2445,37 @@ int main(int argc, char* argv[]) {
 #ifdef _WIN64
         Expect(GetProcAddress(hDll, "KeyKeyRunUiHostW") != nullptr,
                "x64 KeyKeyTSF64.dll exports KeyKeyRunUiHostW for managed KeyKeyUIHost.exe");
+        {
+            const auto* base = reinterpret_cast<const uint8_t*>(hDll);
+            const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+            bool foundAttachThreadInput = false;
+            bool walkedImports = false;
+            if (dos->e_magic == IMAGE_DOS_SIGNATURE) {
+                const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(base + dos->e_lfanew);
+                if (nt->Signature == IMAGE_NT_SIGNATURE) {
+                    const IMAGE_DATA_DIRECTORY& impDir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+                    if (impDir.VirtualAddress != 0 && impDir.Size > 0) {
+                        walkedImports = true;
+                        const auto* desc = reinterpret_cast<const IMAGE_IMPORT_DESCRIPTOR*>(base + impDir.VirtualAddress);
+                        for (; desc->Name != 0; ++desc) {
+                            DWORD thunkRva = desc->OriginalFirstThunk ? desc->OriginalFirstThunk : desc->FirstThunk;
+                            if (thunkRva == 0) continue;
+                            const auto* thunk = reinterpret_cast<const IMAGE_THUNK_DATA64*>(base + thunkRva);
+                            for (; thunk->u1.AddressOfData != 0; ++thunk) {
+                                if ((thunk->u1.Ordinal & IMAGE_ORDINAL_FLAG64) == 0) {
+                                    const auto* byName = reinterpret_cast<const IMAGE_IMPORT_BY_NAME*>(base + thunk->u1.AddressOfData);
+                                    if (std::strcmp(reinterpret_cast<const char*>(byName->Name), "AttachThreadInput") == 0) {
+                                        foundAttachThreadInput = true;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Expect(walkedImports && !foundAttachThreadInput,
+                   "x64 KeyKeyTSF64.dll PE64 Import Table does not import AttachThreadInput");
+        }
 #else
         Expect(GetProcAddress(hDll, "KeyKeyRunUiHostW") == nullptr,
                "x86 KeyKeyTSF32.dll does not export x64-only KeyKeyRunUiHostW");
@@ -2512,6 +2592,8 @@ int main(int argc, char* argv[]) {
 
         auto s1 = rt.createSession();
         auto s2 = rt.createSession();
+        Expect(s1 != nullptr && s2 != nullptr, "Test runtime created two sessions cleanly");
+        if (s1 && s2) {
         s1->activate();
         s2->activate();
 
@@ -2602,6 +2684,7 @@ int main(int argc, char* argv[]) {
 
         s1->deactivate();
         s2->deactivate();
+        }
         std::filesystem::remove(tempUser / "com.keykeywin.KeyKey.plist", ec);
     }
 
@@ -3221,8 +3304,11 @@ int main(int argc, char* argv[]) {
             rejectedStep.candidateVisible = true;
             rejectedStep.candidates = {L"\u4F60", L"\u59B3"};
             rejectedStep.allCandidates = rejectedStep.candidates;
-            svc->engineSessionForTest()->handleOVKey('u', 0); // prime engine composition ("ㄧ")
-            Expect(svc->engineSessionForTest()->isComposing(), "Engine session has active composition before StartComposition fallback");
+            Expect(svc->engineSessionForTest() != nullptr, "Desktop ActivateEx initialized engine session");
+            if (svc->engineSessionForTest()) {
+                svc->engineSessionForTest()->handleOVKey('u', 0); // prime engine composition ("ㄧ")
+            }
+            Expect(svc->engineSessionForTest() && svc->engineSessionForTest()->isComposing(), "Engine session has active composition before StartComposition fallback");
             HRESULT hrReject = svc->applyStepResultForTest(&editCtx, rejectedStep);
             Expect(SUCCEEDED(hrReject) &&
                    svc->isUsingFloatingInputBufferForTest() &&
@@ -3581,7 +3667,7 @@ int main(int argc, char* argv[]) {
         Expect(SUCCEEDED(hrTm) && realTm != nullptr, "Real Windows 11 CLSID_TF_ThreadMgr instantiated via msctf.dll");
         if (realTm) {
             TfClientId realTid = TF_CLIENTID_NULL;
-            HRESULT hrActTm = realTm->Activate(&realTid);
+            HRESULT hrActTm = ActivateRealThreadMgrHermetic(realTm, &realTid);
             Expect(SUCCEEDED(hrActTm) && realTid != TF_CLIENTID_NULL, "Real ITfThreadMgr::Activate succeeded");
             if (SUCCEEDED(hrActTm)) {
                 auto* adaptedTm = new RealMsctfThreadMgrAdapter(realTm);
@@ -8898,7 +8984,7 @@ int main(int argc, char* argv[]) {
                "Section 23: Real Windows 11 CLSID_TF_ThreadMgr instantiated for Excel promotion tests");
         if (excelTm) {
             TfClientId excelTid = TF_CLIENTID_NULL;
-            HRESULT hrAct = excelTm->Activate(&excelTid);
+            HRESULT hrAct = ActivateRealThreadMgrHermetic(excelTm, &excelTid);
             Expect(SUCCEEDED(hrAct) && excelTid != TF_CLIENTID_NULL,
                    "Section 23: Real ITfThreadMgr::Activate succeeded");
             if (SUCCEEDED(hrAct)) {
@@ -9711,7 +9797,7 @@ int main(int argc, char* argv[]) {
         Expect(SUCCEEDED(hrTm25) && realTm25 != nullptr, "Section 25c: Real CLSID_TF_ThreadMgr created");
         if (SUCCEEDED(hrTm25) && realTm25) {
             TfClientId realTid25 = TF_CLIENTID_NULL;
-            HRESULT hrRealAct25 = realTm25->Activate(&realTid25);
+            HRESULT hrRealAct25 = ActivateRealThreadMgrHermetic(realTm25, &realTid25);
             Expect(SUCCEEDED(hrRealAct25), "Section 25c: realTm25->Activate succeeded");
             if (SUCCEEDED(hrRealAct25)) {
                 auto* adaptedTm25 = new RealMsctfThreadMgrAdapter(realTm25);
@@ -10583,6 +10669,35 @@ int main(int argc, char* argv[]) {
                     return diff;
                 };
 
+                auto countInteriorGlyphInkPixels = [](const std::vector<uint8_t>& px, int w, int h,
+                                                      int x0, int y0, int x1, int y1) -> size_t {
+                    if (w <= 0 || h <= 0 || px.size() < static_cast<size_t>(w) * static_cast<size_t>(h) * 4) {
+                        return 0;
+                    }
+                    int cx0 = std::max(0, std::min(x0, w - 1));
+                    int cy0 = std::max(0, std::min(y0, h - 1));
+                    int cx1 = std::max(cx0, std::min(x1, w));
+                    int cy1 = std::max(cy0, std::min(y1, h));
+                    if (cx1 <= cx0 || cy1 <= cy0) return 0;
+                    const size_t bgIdx = (static_cast<size_t>(cy1 - 1) * static_cast<size_t>(w) +
+                                          static_cast<size_t>(cx1 - 1)) * 4;
+                    const int bgB = px[bgIdx], bgG = px[bgIdx + 1], bgR = px[bgIdx + 2];
+                    size_t ink = 0;
+                    for (int y = cy0; y < cy1; ++y) {
+                        for (int x = cx0; x < cx1; ++x) {
+                            const size_t idx = (static_cast<size_t>(y) * static_cast<size_t>(w) +
+                                                static_cast<size_t>(x)) * 4;
+                            const int dr = std::abs(static_cast<int>(px[idx + 2]) - bgR);
+                            const int dg = std::abs(static_cast<int>(px[idx + 1]) - bgG);
+                            const int db = std::abs(static_cast<int>(px[idx]) - bgB);
+                            if (dr + dg + db > 60) {
+                                ++ink;
+                            }
+                        }
+                    }
+                    return ink;
+                };
+
                 CandidateWindow cwCache;
                 int cwW = 0, cwH = 0;
                 std::vector<uint8_t> vertCachedPx, vertLivePx, vertMismatchPx;
@@ -10591,8 +10706,9 @@ int main(int argc, char* argv[]) {
                        "Section 29e: Vertical annotated computeLayout caches metrics for every candidate");
                 Expect(renderOffscreen(cwCache, cwW, cwH, 96, vertCachedPx) &&
                        cwCache.lastRenderLayoutAllocCountForTest() == 0 &&
-                       countInkPixels(vertCachedPx) > 100,
-                       "Section 29e: Matching-DPI vertical annotated renderToTarget allocates 0 extra TextLayouts with painted ink");
+                       countInkPixels(vertCachedPx) > 100 &&
+                       countInteriorGlyphInkPixels(vertCachedPx, cwW, cwH, 36, cwH / 2, cwW - 12, cwH - 12) > 50,
+                       "Section 29e: Matching-DPI vertical annotated renderToTarget allocates 0 extra TextLayouts with unhighlighted interior candidate glyph ink");
 
                 // Clear cached metrics and re-render at the exact same DPI -> live fallback must produce identical pixels.
                 cwCache.clearCachedItemMetricsForTest();
@@ -10614,8 +10730,9 @@ int main(int argc, char* argv[]) {
                 Expect(cwCache.cachedItemMetricsCountForTest() == annHoriz.candidates.size() &&
                        renderOffscreen(cwCache, cwW, cwH, 144, horizCachedPx) &&
                        cwCache.lastRenderLayoutAllocCountForTest() == 0 &&
-                       countInkPixels(horizCachedPx) > 100,
-                       "Section 29e: Matching-DPI horizontal annotated renderToTarget allocates 0 extra TextLayouts with painted ink");
+                       countInkPixels(horizCachedPx) > 100 &&
+                       countInteriorGlyphInkPixels(horizCachedPx, cwW, cwH, cwW / 2, 10, cwW - 40, cwH - 10) > 50,
+                       "Section 29e: Matching-DPI horizontal annotated renderToTarget allocates 0 extra TextLayouts with unhighlighted interior candidate glyph ink");
                 cwCache.clearCachedItemMetricsForTest();
                 Expect(renderOffscreen(cwCache, cwW, cwH, 144, horizLivePx) &&
                        cwCache.lastRenderLayoutAllocCountForTest() == 2 * annHoriz.candidates.size() &&
@@ -10628,8 +10745,9 @@ int main(int argc, char* argv[]) {
                 Expect(renderOffscreen(cwCache, cwW, cwH, 96, plainPx) &&
                        cwCache.lastRenderLayoutAllocCountForTest() == 0 &&
                        countInkPixels(plainPx) > 100 &&
+                       countInteriorGlyphInkPixels(plainPx, cwW, cwH, 36, cwH / 2, cwW - 12, cwH - 12) > 50 &&
                        plainPx != vertCachedPx,
-                       "Section 29e: Unannotated renderToTarget allocates 0 extra TextLayouts and differs from annotated render");
+                       "Section 29e: Unannotated renderToTarget allocates 0 extra TextLayouts with unhighlighted interior candidate glyph ink and differs from annotated render");
             }
             if (d2d29) d2d29->Release();
             if (wic29) wic29->Release();
@@ -10777,6 +10895,343 @@ int main(int argc, char* argv[]) {
             SetEnvironmentVariableW(L"KEYKEYWIN_DATA_DIR", nullptr);
             SetEnvironmentVariableW(L"KEYKEYWIN_USER_DIR", nullptr);
             std::filesystem::remove_all(u29g, ec);
+        }
+
+        // 29g (v1.1.1): Word-Selector Structural Cure & Peer-Review TSF Verification Suite
+        {
+            // (a) [CRITICAL-5]: Invoking KeyKeyTsfTests.exe with flag-only args (`--dump-ui-audit <tmp>`)
+            //     must return exit code 1 cleanly without dereferencing null session/DLL (zero 0xC0000005 crash).
+            wchar_t selfExe[MAX_PATH] = {};
+            DWORD exeLen = GetModuleFileNameW(nullptr, selfExe, MAX_PATH);
+            if (exeLen > 0 && exeLen < MAX_PATH) {
+                std::wstring cmd = L"\"" + std::wstring(selfExe) + L"\" --dump-ui-audit \"" +
+                                   (tempUser / L"bad_cli_audit").wstring() + L"\"";
+                std::vector<wchar_t> cmdBuf(cmd.begin(), cmd.end());
+                cmdBuf.push_back(L'\0');
+                STARTUPINFOW si = {};
+                si.cb = sizeof(si);
+                PROCESS_INFORMATION pi = {};
+                BOOL started = CreateProcessW(nullptr, cmdBuf.data(), nullptr, nullptr, FALSE,
+                                              CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi);
+                DWORD exitCode = 0xFFFFFFFF;
+                if (started) {
+                    WaitForSingleObject(pi.hProcess, 15000);
+                    GetExitCodeProcess(pi.hProcess, &exitCode);
+                    CloseHandle(pi.hThread);
+                    CloseHandle(pi.hProcess);
+                }
+                Expect(started && exitCode == 1,
+                       "Section 29g (v1.1.1): KeyKeyTsfTests.exe --dump-ui-audit without positional args exits cleanly with code 1");
+            }
+
+            std::filesystem::path u111 = tempUser / L"v111_word_selector_tsf";
+            std::filesystem::create_directories(u111, ec);
+            {
+                std::ofstream p111(u111 / L"com.keykeywin.KeyKey.plist", std::ios::binary | std::ios::trunc);
+                p111 << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+                     << "<plist version=\"1.0\"><dict>\n"
+                     << "  <key>PrimaryInputMethod</key><string>Generic-Relaxhk-cin</string>\n"
+                     << "  <key>EnableEnglishTranslation</key><string>false</string>\n"
+                     << "</dict></plist>\n";
+            }
+            BYTE savedKeys111[256] = {};
+            GetKeyboardState(savedKeys111);
+            BYTE plain111[256] = {};
+            SetKeyboardState(plain111);
+            SetEnvironmentVariableW(L"KEYKEYWIN_DATA_DIR", dataDir.c_str());
+            SetEnvironmentVariableW(L"KEYKEYWIN_USER_DIR", u111.wstring().c_str());
+            KeyKeyEngineRuntime::EvictSharedInstance();
+
+            // (b) Chromium [0,0]->[0,0] (`selChanged == FALSE`) OnEndEdit InputScope recovery +
+            //     read-only IS_PASSWORD preedit scrubbing & async EndComposition cleanup.
+            {
+                struct MockNoSelChangeEditRecord final : public ITfEditRecord {
+                    STDMETHODIMP QueryInterface(REFIID riid, void** ppv) override {
+                        if (!ppv) return E_INVALIDARG;
+                        if (IsEqualIID(riid, IID_IUnknown) || IsEqualIID(riid, IID_ITfEditRecord)) {
+                            *ppv = static_cast<ITfEditRecord*>(this);
+                            return S_OK;
+                        }
+                        *ppv = nullptr;
+                        return E_NOINTERFACE;
+                    }
+                    STDMETHODIMP_(ULONG) AddRef() override { return 1; }
+                    STDMETHODIMP_(ULONG) Release() override { return 1; }
+                    STDMETHODIMP GetSelectionStatus(BOOL* pfChanged) override {
+                        if (pfChanged) *pfChanged = FALSE;
+                        return S_OK;
+                    }
+                    STDMETHODIMP GetTextAndPropertyUpdates(DWORD, const GUID**, ULONG, IEnumTfRanges** ppEnum) override {
+                        if (ppEnum) *ppEnum = nullptr;
+                        return E_NOTIMPL;
+                    }
+                } noSelChangeRec;
+
+                MockThreadMgr tm111;
+                MockEditableTfContext ctx111;
+                ctx111.exposeInputScope = true;
+                ctx111.inputScopeProp.scope = IS_PASSWORD;
+                MockSingleContextDocMgr doc111(&ctx111);
+                tm111.focusedDocMgr = &doc111;
+
+                auto* svc111 = new KeyKeyTextService();
+                Expect(SUCCEEDED(svc111->ActivateEx(&tm111, 1111, 0)),
+                       "Section 29g (v1.1.1): ActivateEx succeeds for Chromium OnEndEdit & TF_S_ASYNC suite");
+                svc111->OnSetFocus(&doc111, nullptr);
+
+                BOOL eaten = TRUE;
+                svc111->OnTestKeyDown(&ctx111, 'N', 0, &eaten);
+                bool cachedPwd = false;
+                Expect(eaten == FALSE && svc111->hasCachedInputScopeForTest(&ctx111, &cachedPwd) && cachedPwd,
+                       "Section 29g (v1.1.1): Initial IS_PASSWORD context caches password fail-closed");
+
+                // Chromium moves from empty <input type="password"> [0,0] to empty <input type="text"> [0,0]
+                // with GetSelectionStatus(*pfChanged == FALSE) while TF_ES_SYNC is blocked.
+                ctx111.backend.blockSyncAndQueueAsync = true;
+                ctx111.inputScopeProp.scope = IS_DEFAULT;
+                svc111->OnEndEdit(&ctx111, 1, &noSelChangeRec);
+                bool afterNoSelPwd = true;
+                eaten = FALSE;
+                svc111->OnTestKeyDown(&ctx111, 'N', 0, &eaten);
+                Expect(svc111->hasCachedInputScopeForTest(&ctx111, &afterNoSelPwd) && !afterNoSelPwd && eaten == TRUE,
+                       "Section 29g (v1.1.1): OnEndEdit(selChanged==FALSE, ecReadOnly=1) clears sticky Chromium [0,0]->[0,0] IS_PASSWORD");
+
+                // Start live inline composition ("ngo" -> 我), then flip to IS_PASSWORD inside read-only OnEndEdit:
+                // must scrub preedit text via async write cleanup and drop active composition cleanly.
+                ctx111.backend.blockSyncAndQueueAsync = false;
+                for (WPARAM vk : {WPARAM('N'), WPARAM('G'), WPARAM('O')}) {
+                    eaten = FALSE;
+                    svc111->OnTestKeyDown(&ctx111, vk, 0, &eaten);
+                    svc111->OnKeyDown(&ctx111, vk, 0, &eaten);
+                }
+                Expect(svc111->hasActiveCompositionForTest() &&
+                       !ctx111.backend.currentComposingText.empty() &&
+                       svc111->candidateWindowForTest().isVisible(),
+                       "Section 29g (v1.1.1): Relaxhk 'ngo' established live inline preedit and CandidateWindow");
+
+                ctx111.backend.blockSyncAndQueueAsync = true;
+                ctx111.inputScopeProp.scope = IS_PASSWORD;
+                svc111->OnEndEdit(&ctx111, 1, &noSelChangeRec);
+                Expect(svc111->engineSessionForTest() && !svc111->engineSessionForTest()->isComposing() &&
+                       !svc111->candidateWindowForTest().isVisible() &&
+                       !ctx111.backend.queuedAsyncSessions.empty(),
+                       "Section 29g (v1.1.1): Read-only OnEndEdit IS_DEFAULT->IS_PASSWORD hides CandidateWindow and queues async preedit scrub");
+                while (!ctx111.backend.queuedAsyncSessions.empty()) {
+                    ctx111.backend.drainOldestAsyncSession();
+                }
+                Expect(ctx111.backend.currentComposingText.empty() && !svc111->hasActiveCompositionForTest(),
+                       "Section 29g (v1.1.1): Draining read-only IS_PASSWORD async cleanup scrubs preedit text and ends composition");
+
+                // (c) TF_S_ASYNC synchronous CandidateWindow presentation + state-mutating !needsEdit Escape generation bump.
+                ctx111.inputScopeProp.scope = IS_DEFAULT;
+                svc111->OnEndEdit(&ctx111, 1, &noSelChangeRec);
+                ctx111.backend.blockSyncAndQueueAsync = true;
+                KeyKeyStepResult asyncCandStep;
+                asyncCandStep.handled = true;
+                asyncCandStep.composingText = L"ngo";
+                asyncCandStep.readingRangeUtf16 = {0, 3};
+                asyncCandStep.candidateVisible = true;
+                asyncCandStep.candidates = {L"\u6211", L"\u9913"};
+                asyncCandStep.allCandidates = asyncCandStep.candidates;
+                asyncCandStep.candidatesPerPage = 9;
+                asyncCandStep.pageCount = 1;
+                HRESULT hrAsyncShow = svc111->applyStepResultForTest(&ctx111, asyncCandStep);
+                Expect(SUCCEEDED(hrAsyncShow) &&
+                       svc111->pendingAsyncEditCountForTest() > 0 &&
+                       svc111->candidateWindowForTest().isVisible(),
+                       "Section 29g (v1.1.1): applyStepResult presents CandidateWindow synchronously under TF_S_ASYNC before callback drain");
+
+                // State-mutating !needsEdit clear (Escape) while async edit is still queued must hide
+                // CandidateWindow AND bump m_editGeneration so draining stale session cannot resurrect it!
+                KeyKeyStepResult cancelStep;
+                cancelStep.handled = true;
+                cancelStep.candidateVisible = false;
+                svc111->applyStepResultForTest(&ctx111, cancelStep);
+                Expect(!svc111->candidateWindowForTest().isVisible(),
+                       "Section 29g (v1.1.1): Cancel step hides CandidateWindow immediately while async edit pending");
+                while (!ctx111.backend.queuedAsyncSessions.empty()) {
+                    ctx111.backend.drainOldestAsyncSession();
+                }
+                Expect(!svc111->candidateWindowForTest().isVisible(),
+                       "Section 29g (v1.1.1): Draining stale queued TF_S_ASYNC callback after !needsEdit cancel does not resurrect CandidateWindow");
+
+                // (d) ITfKeyEventSink::OnSetFocus(FALSE -> TRUE) restores active CandidateWindow without OnSetThreadFocus.
+                ctx111.backend.blockSyncAndQueueAsync = false;
+                for (WPARAM vk : {WPARAM('N'), WPARAM('G'), WPARAM('O')}) {
+                    eaten = FALSE;
+                    svc111->OnTestKeyDown(&ctx111, vk, 0, &eaten);
+                    svc111->OnKeyDown(&ctx111, vk, 0, &eaten);
+                }
+                Expect(svc111->candidateWindowForTest().isVisible(),
+                       "Section 29g (v1.1.1): CandidateWindow visible prior to ITfKeyEventSink::OnSetFocus(FALSE)");
+                svc111->OnSetFocus(FALSE);
+                Expect(!svc111->candidateWindowForTest().isVisible(),
+                       "Section 29g (v1.1.1): ITfKeyEventSink::OnSetFocus(FALSE) hides CandidateWindow");
+                svc111->OnSetFocus(TRUE);
+                Expect(svc111->candidateWindowForTest().isVisible(),
+                       "Section 29g (v1.1.1): ITfKeyEventSink::OnSetFocus(TRUE) restores active CandidateWindow symmetrically");
+
+                // (e) OnCompositionTerminated flushes non-empty m_pendingCommitText via ecWrite before clearing.
+                ctx111.backend.blockSyncAndQueueAsync = true;
+                KeyKeyStepResult pendingCommitStep;
+                pendingCommitStep.handled = true;
+                pendingCommitStep.committedText = L"\u6E2C\u8A66\u9001\u51FA";
+                svc111->applyStepResultForTest(&ctx111, pendingCommitStep);
+                Expect(svc111->pendingCommitText() == L"\u6E2C\u8A66\u9001\u51FA" &&
+                       ctx111.lastStartedComposition != nullptr,
+                       "Section 29g (v1.1.1): Queued async commit staged m_pendingCommitText over active composition");
+                svc111->OnCompositionTerminated(1, ctx111.lastStartedComposition);
+                Expect(ctx111.backend.currentComposingText == L"\u6E2C\u8A66\u9001\u51FA" &&
+                       svc111->pendingCommitText().empty() &&
+                       !svc111->hasActiveCompositionForTest(),
+                       "Section 29g (v1.1.1): OnCompositionTerminated flushes m_pendingCommitText via ecWrite before clearing");
+                while (!ctx111.backend.queuedAsyncSessions.empty()) {
+                    ctx111.backend.drainOldestAsyncSession();
+                }
+
+                svc111->OnSetFocus(nullptr, &doc111);
+                svc111->Deactivate();
+                svc111->Release();
+            }
+
+            // (f) Desktop activateFlags==0 ignores BeginUIElement *pbShow=FALSE while honoring explicit Show(FALSE/TRUE),
+            //     whereas UILess TF_TMF_UIELEMENTENABLEDONLY honors *pbShow=FALSE.
+            {
+                MockThreadMgr tmDesk;
+                tmDesk.initialBeginShow = FALSE;
+                MockEditableTfContext ctxDesk;
+                auto* svcDesk = new KeyKeyTextService();
+                Expect(SUCCEEDED(svcDesk->ActivateEx(&tmDesk, 1112, 0)),
+                       "Section 29g (v1.1.1): Desktop ActivateEx succeeds with initialBeginShow=FALSE");
+                KeyKeyStepResult cStep;
+                cStep.handled = true;
+                cStep.composingText = L"ngo";
+                cStep.candidateVisible = true;
+                cStep.candidates = {L"\u6211", L"\u9913"};
+                cStep.allCandidates = cStep.candidates;
+                cStep.candidatesPerPage = 9;
+                cStep.pageCount = 1;
+                svcDesk->applyStepResultForTest(&ctxDesk, cStep);
+                Expect(svcDesk->candidateWindowForTest().isVisible() && tmDesk.activeUIElement != nullptr,
+                       "Section 29g (v1.1.1): Desktop mode ignores BeginUIElement *pbShow=FALSE hijack and shows CandidateWindow");
+                Expect(SUCCEEDED(tmDesk.activeUIElement->Show(FALSE)) && !svcDesk->candidateWindowForTest().isVisible(),
+                       "Section 29g (v1.1.1): Explicit ITfUIElement::Show(FALSE) still hides desktop CandidateWindow (T4)");
+                Expect(SUCCEEDED(tmDesk.activeUIElement->Show(TRUE)) && svcDesk->candidateWindowForTest().isVisible(),
+                       "Section 29g (v1.1.1): Explicit ITfUIElement::Show(TRUE) restores desktop CandidateWindow (T4)");
+                svcDesk->Deactivate();
+                svcDesk->Release();
+
+                MockThreadMgr tmUil;
+                tmUil.initialBeginShow = FALSE;
+                MockEditableTfContext ctxUil;
+                auto* svcUil = new KeyKeyTextService();
+                Expect(SUCCEEDED(svcUil->ActivateEx(&tmUil, 1113, TF_TMF_UIELEMENTENABLEDONLY)),
+                       "Section 29g (v1.1.1): UILess ActivateEx succeeds with initialBeginShow=FALSE");
+                svcUil->applyStepResultForTest(&ctxUil, cStep);
+                Expect(!svcUil->candidateWindowForTest().isVisible() && tmUil.activeUIElement != nullptr,
+                       "Section 29g (v1.1.1): UILess TF_TMF_UIELEMENTENABLEDONLY honors BeginUIElement *pbShow=FALSE");
+                svcUil->Deactivate();
+                svcUil->Release();
+            }
+
+            // (g) Real msctf.dll OnChange(OPENCLOSE=0 / INPUTMODE_CONVERSION) is ignored on disabled/read-only contexts while Taskbar OPENCLOSE=0 still works.
+            {
+                ITfThreadMgr* realTm111 = nullptr;
+                const HRESULT hrTm111 = CoCreateInstance(CLSID_TF_ThreadMgr, nullptr, CLSCTX_INPROC_SERVER,
+                                                         IID_ITfThreadMgr, reinterpret_cast<void**>(&realTm111));
+                Expect(SUCCEEDED(hrTm111) && realTm111 != nullptr,
+                       "Section 29g (v1.1.1): CLSID_TF_ThreadMgr CoCreateInstance succeeds for OPENCLOSE test");
+                if (SUCCEEDED(hrTm111) && realTm111) {
+                    TfClientId realTid111 = TF_CLIENTID_NULL;
+                    const HRESULT hrActTm111 = ActivateRealThreadMgrHermetic(realTm111, &realTid111);
+                    Expect(SUCCEEDED(hrActTm111),
+                           "Section 29g (v1.1.1): ActivateRealThreadMgrHermetic succeeds for OPENCLOSE test");
+                    if (SUCCEEDED(hrActTm111)) {
+                        auto* adapted111 = new RealMsctfThreadMgrAdapter(realTm111);
+                        auto* live111 = new KeyKeyTextService();
+                        const HRESULT hrSvc111 = live111->ActivateEx(adapted111, realTid111, 0);
+                        Expect(SUCCEEDED(hrSvc111),
+                               "Section 29g (v1.1.1): KeyKeyTextService::ActivateEx succeeds on real msctf.dll");
+                        if (SUCCEEDED(hrSvc111)) {
+                            ITfCompartmentMgr* cm111 = nullptr;
+                            const HRESULT hrCm111 = realTm111->QueryInterface(IID_ITfCompartmentMgr, reinterpret_cast<void**>(&cm111));
+                            Expect(SUCCEEDED(hrCm111) && cm111 != nullptr,
+                                   "Section 29g (v1.1.1): QueryInterface(IID_ITfCompartmentMgr) succeeds");
+                            if (SUCCEEDED(hrCm111) && cm111) {
+                                MockEditableTfContext ctxOc;
+                                MockSingleContextDocMgr docOc(&ctxOc);
+                                live111->OnSetFocus(&docOc, nullptr);
+                                Expect(!live111->isAlphanumericMode(),
+                                       "Section 29g (v1.1.1): Real msctf.dll session starts in Chinese mode");
+
+                                auto writeOpenClose = [&](LONG val) -> bool {
+                                    ITfCompartment* c = nullptr;
+                                    const HRESULT hrGet = cm111->GetCompartment(GUID_COMPARTMENT_KEYBOARD_OPENCLOSE, &c);
+                                    if (FAILED(hrGet) || !c) {
+                                        return false;
+                                    }
+                                    VARIANT v;
+                                    VariantInit(&v);
+                                    v.vt = VT_I4;
+                                    v.lVal = val;
+                                    const HRESULT hrSet = c->SetValue(realTid111, &v);
+                                    c->Release();
+                                    return SUCCEEDED(hrSet);
+                                };
+
+                                // Active context TF_SD_READONLY -> spurious OPENCLOSE=0 must be ignored
+                                ctxOc.readOnlyDynamic = true;
+                                Expect(writeOpenClose(0),
+                                       "Section 29g (v1.1.1): writeOpenClose(0) succeeds on TF_SD_READONLY context");
+                                Expect(!live111->isAlphanumericMode(),
+                                       "Section 29g (v1.1.1): Spurious OPENCLOSE=0 on TF_SD_READONLY context does not flip Chinese to English");
+                                ctxOc.readOnlyDynamic = false;
+                                Expect(writeOpenClose(1),
+                                       "Section 29g (v1.1.1): writeOpenClose(1) succeeds after TF_SD_READONLY check");
+
+                                // Active context KEYBOARD_DISABLED=1 -> spurious OPENCLOSE=0 must be ignored
+                                VARIANT vDis;
+                                VariantInit(&vDis);
+                                vDis.vt = VT_I4;
+                                vDis.lVal = 1;
+                                ctxOc.disabledComp.SetValue(realTid111, &vDis);
+                                Expect(writeOpenClose(0),
+                                       "Section 29g (v1.1.1): writeOpenClose(0) succeeds on KEYBOARD_DISABLED context");
+                                Expect(!live111->isAlphanumericMode(),
+                                       "Section 29g (v1.1.1): Spurious OPENCLOSE=0 on KEYBOARD_DISABLED context does not flip Chinese to English");
+                                vDis.lVal = 0;
+                                ctxOc.disabledComp.SetValue(realTid111, &vDis);
+                                Expect(writeOpenClose(1),
+                                       "Section 29g (v1.1.1): writeOpenClose(1) succeeds after KEYBOARD_DISABLED check");
+
+                                // Windows 11 Taskbar 中/英 click focuses Shell_TrayWnd (OnKillThreadFocus) before
+                                // writing OPENCLOSE=0 on a normal enabled context -> must still toggle to English!
+                                live111->OnKillThreadFocus();
+                                Expect(writeOpenClose(0),
+                                       "Section 29g (v1.1.1): writeOpenClose(0) succeeds during Taskbar thread focus loss");
+                                Expect(live111->isAlphanumericMode(),
+                                       "Section 29g (v1.1.1): Taskbar OPENCLOSE=0 during thread focus loss on normal context still toggles to English");
+                                live111->OnSetThreadFocus();
+                                Expect(writeOpenClose(1),
+                                       "Section 29g (v1.1.1): writeOpenClose(1) restores Chinese mode");
+
+                                live111->OnSetFocus(nullptr, &docOc);
+                                cm111->Release();
+                            }
+                            live111->Deactivate();
+                        }
+                        live111->Release();
+                        adapted111->Release();
+                        realTm111->Deactivate();
+                    }
+                    realTm111->Release();
+                }
+            }
+
+            SetKeyboardState(savedKeys111);
+            SetEnvironmentVariableW(L"KEYKEYWIN_DATA_DIR", nullptr);
+            SetEnvironmentVariableW(L"KEYKEYWIN_USER_DIR", nullptr);
+            std::filesystem::remove_all(u111, ec);
         }
     }
 

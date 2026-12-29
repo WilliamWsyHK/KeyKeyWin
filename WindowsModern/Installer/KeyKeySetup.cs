@@ -40,15 +40,15 @@ using Microsoft.Win32.SafeHandles;
 [assembly: AssemblyCompany("KeyKeyWin")]
 [assembly: AssemblyProduct("KeyKey for Windows 11")]
 [assembly: AssemblyCopyright("KeyKeyWin created by Keith Li. MIT License.")]
-[assembly: AssemblyVersion("1.1.0.0")]
-[assembly: AssemblyFileVersion("1.1.0.0")]
-[assembly: AssemblyInformationalVersion("1.1.0-win11-2026")]
+[assembly: AssemblyVersion("1.1.1.0")]
+[assembly: AssemblyFileVersion("1.1.1.0")]
+[assembly: AssemblyInformationalVersion("1.1.1-win11-2026")]
 
 namespace KeyKeyInstaller
 {
     internal static class KeyKeySetupProgram
     {
-        public const string ReleaseVersion = "1.1.0";
+        public const string ReleaseVersion = "1.1.1";
         private static readonly byte[] PayloadOverlayMagic = Encoding.ASCII.GetBytes("KKTG2026");
         private const int PayloadOverlayHeaderSize = 48; // 8B magic + 8B Int64 length + 32B SHA-256
         private const string UninstallRegPath = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\KeyKeyWin";
@@ -1578,8 +1578,14 @@ namespace KeyKeyInstaller
                 if (!badShaRejected)
                     throw new Exception("ExtractEmbeddedPayloadSafe did not reject a mismatched requiredPayloadSha256Hex!");
 
-                // 2. Verify trilingual wizard instantiation across zh-HK, zh-CN, en + sandbox Enter safety
-                //    + recursive zero-clip layout verification across live DPI and simulated 100%..200% scales.
+                // 2. Verify stale-runtime detector contract once, then trilingual wizard instantiation across
+                //    zh-HK, zh-CN, en + sandbox Enter safety + recursive zero-clip layout verification across
+                //    live DPI and simulated 100%..200% scales.
+                var probeEmpty = DetectAppsHoldingStaleKeyKeyRuntime("");
+                if (probeEmpty == null)
+                {
+                    throw new Exception("DetectAppsHoldingStaleKeyKeyRuntime returned null.");
+                }
                 float?[] dpiScales = new float?[] { null, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f };
                 foreach (string loc in new[] { "zh-HK", "zh-CN", "en" })
                 {
@@ -3936,11 +3942,6 @@ namespace KeyKeyInstaller
 
                 try
                 {
-                    var probeEmpty = DetectAppsHoldingStaleKeyKeyRuntime("");
-                    if (probeEmpty == null)
-                    {
-                        throw new Exception("DetectAppsHoldingStaleKeyKeyRuntime returned null.");
-                    }
                     WinFormsDpiHelper.PrepareOffScreenForLayoutTest(this);
                     verifySteps("init");
 

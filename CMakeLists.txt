@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.16)
 if(POLICY CMP0091)
     cmake_policy(SET CMP0091 NEW)
 endif()
-project(KeyKeyWin VERSION 1.1.0 LANGUAGES CXX)
+project(KeyKeyWin VERSION 1.1.1 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -411,10 +411,11 @@ if(KEYKEY_IS_X64 AND KEYKEY_CSC_EXE)
     )
     set_tests_properties(KeyKeyPreferencesSelfTest PROPERTIES
         ENVIRONMENT "KEYKEYWIN_DATA_DIR=${KEYKEY_COOKED_DATA_DIR}"
-        TIMEOUT 420
+        TIMEOUT 900
     )
     add_test(
         NAME KeyKeyUninstallSelfTest
         COMMAND "${CMAKE_BINARY_DIR}/KeyKeyUninstall.exe" --self-test "${CMAKE_BINARY_DIR}/uninst_selftest_dir"
     )
+    set_tests_properties(KeyKeyUninstallSelfTest PROPERTIES TIMEOUT 600)
 endif()

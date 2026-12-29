@@ -1026,20 +1026,7 @@ inline UINT RunKeyKeyModalPopupMenu(HINSTANCE hInst,
     if (menuHwnd) {
         SetLayeredWindowAttributes(menuHwnd, 0, 1, LWA_ALPHA);
         ShowWindow(menuHwnd, SW_SHOWNA);
-        if (!SetForegroundWindow(menuHwnd) && prevFg && IsWindow(prevFg)) {
-#ifdef _WIN64
-            DWORD fgTid = GetWindowThreadProcessId(prevFg, nullptr);
-            DWORD curTid = GetCurrentThreadId();
-            if (fgTid != 0 && fgTid != curTid && IsWindowResponsiveFast(prevFg)) {
-                const bool attached = (AttachThreadInput(curTid, fgTid, TRUE) != FALSE);
-                SetForegroundWindow(menuHwnd);
-                SetFocus(menuHwnd);
-                if (attached) {
-                    AttachThreadInput(curTid, fgTid, FALSE);
-                }
-            }
-#endif
-        }
+        SetForegroundWindow(menuHwnd);
         cmd = static_cast<UINT>(TrackPopupMenuEx(
             hMenu, tpmFlags, screenAnchor.x, screenAnchor.y, menuHwnd, nullptr));
         PostMessageW(menuHwnd, WM_NULL, 0, 0);

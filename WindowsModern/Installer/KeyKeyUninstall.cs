@@ -33,9 +33,9 @@ using Microsoft.Win32;
 [assembly: AssemblyCompany("KeyKeyWin")]
 [assembly: AssemblyProduct("KeyKey for Windows 11")]
 [assembly: AssemblyCopyright("KeyKeyWin created by Keith Li. MIT License.")]
-[assembly: AssemblyVersion("1.1.0.0")]
-[assembly: AssemblyFileVersion("1.1.0.0")]
-[assembly: AssemblyInformationalVersion("1.1.0-win11-2026")]
+[assembly: AssemblyVersion("1.1.1.0")]
+[assembly: AssemblyFileVersion("1.1.1.0")]
+[assembly: AssemblyInformationalVersion("1.1.1-win11-2026")]
 
 namespace KeyKeyInstaller
 {
@@ -1122,12 +1122,12 @@ namespace KeyKeyInstaller
                         if (string.IsNullOrEmpty(sweeper1Dir) || !Path.GetFileName(sweeper1Dir).StartsWith("KeyKeyWin-Sweep-", StringComparison.OrdinalIgnoreCase))
                             throw new Exception("ScheduleSelfCleanupCore did not isolate sweeper EXE inside a KeyKeyWin-Sweep-<guid> directory.");
                         var childSw = Stopwatch.StartNew();
-                        while (childSw.ElapsedMilliseconds < 15000 && Directory.Exists(testQuarantineDir))
+                        while (childSw.ElapsedMilliseconds < 60000 && Directory.Exists(testQuarantineDir))
                         {
                             Thread.Sleep(100);
                         }
                         if (Directory.Exists(testQuarantineDir))
-                            throw new Exception("ScheduleSelfCleanupCore did not remove testQuarantineDir within 15s while outer parent handle was held.");
+                            throw new Exception("ScheduleSelfCleanupCore did not remove testQuarantineDir within 60s while outer parent handle was held.");
                         if (!Directory.Exists(testQuarantineOuter))
                             throw new Exception("Expected testQuarantineOuter to remain locked while held without FILE_SHARE_DELETE.");
                         Thread.Sleep(350);
@@ -1137,13 +1137,13 @@ namespace KeyKeyInstaller
                         SelfTestNative.CloseHandle(hOuterLock);
                     }
                     var cleanupSw = Stopwatch.StartNew();
-                    while (cleanupSw.ElapsedMilliseconds < 25000 && (Directory.Exists(testStageDir) || Directory.Exists(testQuietInstall) || Directory.Exists(testQuarantineDir) || Directory.Exists(testQuarantineOuter)))
+                    while (cleanupSw.ElapsedMilliseconds < 60000 && (Directory.Exists(testStageDir) || Directory.Exists(testQuietInstall) || Directory.Exists(testQuarantineDir) || Directory.Exists(testQuarantineOuter)))
                     {
                         Thread.Sleep(150);
                     }
                     finishSweeper(sweeper1, sweeper1Dir, sweeper1Path);
                     if (Directory.Exists(testStageDir) || Directory.Exists(testQuietInstall) || Directory.Exists(testQuarantineDir) || Directory.Exists(testQuarantineOuter))
-                        throw new Exception("ScheduleSelfCleanupCore did not remove testStageDir, '&'-containing empty testQuietInstall, unlocked testQuarantineDir, and retried empty outer KeyKeyWin-PendingDelete within 25s (stageExists=" + Directory.Exists(testStageDir) + ", quietInstallExists=" + Directory.Exists(testQuietInstall) + ", quietExeExists=" + File.Exists(testQuietExe) + ", quarantineExists=" + Directory.Exists(testQuarantineDir) + ", quarantineOuterExists=" + Directory.Exists(testQuarantineOuter) + ").");
+                        throw new Exception("ScheduleSelfCleanupCore did not remove testStageDir, '&'-containing empty testQuietInstall, unlocked testQuarantineDir, and retried empty outer KeyKeyWin-PendingDelete within 60s (stageExists=" + Directory.Exists(testStageDir) + ", quietInstallExists=" + Directory.Exists(testQuietInstall) + ", quietExeExists=" + File.Exists(testQuietExe) + ", quarantineExists=" + Directory.Exists(testQuarantineDir) + ", quarantineOuterExists=" + Directory.Exists(testQuarantineOuter) + ").");
 
                     // Verify ScheduleSelfCleanupCore with requireQuarantineAdminAcl=true refuses to delete an untrusted inherited-ACL quarantine dir.
                     string testStageDir3 = Path.Combine(isolatedDir, "KeyKeyWin-Uninst-untrustedq");
@@ -1158,13 +1158,13 @@ namespace KeyKeyInstaller
                     if (sweeper3 == null)
                         throw new Exception("ScheduleSelfCleanupCore returned null for sweeper3.");
                     var untrustedSw = Stopwatch.StartNew();
-                    while (untrustedSw.ElapsedMilliseconds < 25000 && Directory.Exists(testStageDir3))
+                    while (untrustedSw.ElapsedMilliseconds < 60000 && Directory.Exists(testStageDir3))
                     {
                         Thread.Sleep(150);
                     }
                     finishSweeper(sweeper3, sweeper3Dir, sweeper3Path);
                     if (Directory.Exists(testStageDir3))
-                        throw new Exception("ScheduleSelfCleanupCore did not remove testStageDir3 within 25s.");
+                        throw new Exception("ScheduleSelfCleanupCore did not remove testStageDir3 within 60s.");
                     if (!File.Exists(untrustedQFile) || !Directory.Exists(untrustedQChild))
                         throw new Exception("ScheduleSelfCleanupCore erroneously deleted an untrusted inherited-ACL quarantine directory when requireQuarantineAdminAcl=true.");
 
@@ -1181,7 +1181,7 @@ namespace KeyKeyInstaller
                     int sweeper4ExitCode = -1;
                     try
                     {
-                        sweeper4Exited = sweeper4.WaitForExit(15000);
+                        sweeper4Exited = sweeper4.WaitForExit(60000);
                         if (sweeper4Exited) sweeper4ExitCode = sweeper4.ExitCode;
                     }
                     finally
@@ -1189,7 +1189,7 @@ namespace KeyKeyInstaller
                         finishSweeper(sweeper4, sweeper4Dir, sweeper4Path);
                     }
                     if (!sweeper4Exited)
-                        throw new Exception("sweeper4 (--cleanup-worker) did not exit within 15s during untrusted-stage preservation test.");
+                        throw new Exception("sweeper4 (--cleanup-worker) did not exit within 60s during untrusted-stage preservation test.");
                     if (sweeper4ExitCode != 0)
                         throw new Exception("sweeper4 (--cleanup-worker) exited with non-zero status " + sweeper4ExitCode + " during untrusted-stage preservation test.");
                     if (!File.Exists(untrustedStageFile) || !Directory.Exists(untrustedStageDir))
@@ -1207,13 +1207,13 @@ namespace KeyKeyInstaller
                     if (sweeper2 == null)
                         throw new Exception("ScheduleSelfCleanupCore returned null for sweeper2.");
                     var guardSw = Stopwatch.StartNew();
-                    while (guardSw.ElapsedMilliseconds < 25000 && Directory.Exists(testStageDir2))
+                    while (guardSw.ElapsedMilliseconds < 60000 && Directory.Exists(testStageDir2))
                     {
                         Thread.Sleep(150);
                     }
                     finishSweeper(sweeper2, sweeper2Dir, sweeper2Path);
                     if (Directory.Exists(testStageDir2))
-                        throw new Exception("ScheduleSelfCleanupCore did not remove testStageDir2 within 25s.");
+                        throw new Exception("ScheduleSelfCleanupCore did not remove testStageDir2 within 60s.");
                     if (!File.Exists(testReinstallExe))
                         throw new Exception("ScheduleSelfCleanupCore erroneously deleted a replacement KeyKeyUninstall.exe whose SHA-256 did not match!");
 

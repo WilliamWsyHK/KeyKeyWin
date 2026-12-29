@@ -268,22 +268,71 @@ namespace KeyKeyPreferences
             return doc;
         }
 
-        public static void SaveAtomic(string path, PlistDocument doc)
+        private static int s_atomicTmpSeq = 0;
+
+        /// Canonical C# atomic UTF-8 file persistence SSOT (extension-preserving sibling temp
+        /// in target directory so NTFS inherits parent AppContainer RX DACLs, retry-bounded atomic
+        /// replace, and cleanup on any exception).
+        public static void WriteTextAtomic(string path, string utf8Content)
         {
+            if (string.IsNullOrWhiteSpace(path))
+                throw new ArgumentException("Target path is empty.", "path");
             string dir = Path.GetDirectoryName(path);
             if (!string.IsNullOrEmpty(dir))
                 Directory.CreateDirectory(dir);
 
-            string tmp = path + "." + Process.GetCurrentProcess().Id + "." + Environment.TickCount + ".tmp";
+            int seq = Interlocked.Increment(ref s_atomicTmpSeq);
+            string ext = Path.GetExtension(path);
+            string fileName = Path.GetFileName(path);
+            string stem = Path.GetFileNameWithoutExtension(path);
+            bool hideFromCinDiscovery = string.Equals(ext, ".cin", StringComparison.OrdinalIgnoreCase);
+            string tmpFileName = !hideFromCinDiscovery && !string.IsNullOrEmpty(ext) && !string.IsNullOrEmpty(stem)
+                ? stem + ".tmp." + Process.GetCurrentProcess().Id + "." + seq + ext
+                : fileName + "." + Process.GetCurrentProcess().Id + "." + seq + ".tmp";
+            string tmp = string.IsNullOrEmpty(dir) ? tmpFileName : Path.Combine(dir, tmpFileName);
             try
             {
-                var settings = new XmlWriterSettings
+                File.WriteAllText(tmp, utf8Content ?? string.Empty, new UTF8Encoding(false));
+                for (int attempt = 0; attempt <= 10; ++attempt)
                 {
-                    Encoding = new UTF8Encoding(false),
-                    Indent = true,
-                    NewLineChars = "\n"
-                };
-                using (var writer = XmlWriter.Create(tmp, settings))
+                    try
+                    {
+                        ReplaceOrMoveFileAtomic(tmp, path);
+                        break;
+                    }
+                    catch (IOException)
+                    {
+                        if (attempt == 10)
+                            throw;
+                        Thread.Sleep(10);
+                    }
+                    catch (UnauthorizedAccessException)
+                    {
+                        if (attempt == 10)
+                            throw;
+                        Thread.Sleep(10);
+                    }
+                }
+            }
+            catch
+            {
+                try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+                throw;
+            }
+        }
+
+        public static void SaveAtomic(string path, PlistDocument doc)
+        {
+            var sb = new StringBuilder();
+            var settings = new XmlWriterSettings
+            {
+                Encoding = new UTF8Encoding(false),
+                Indent = true,
+                NewLineChars = "\n"
+            };
+            using (var ms = new MemoryStream())
+            {
+                using (var writer = XmlWriter.Create(ms, settings))
                 {
                     writer.WriteStartDocument();
                     writer.WriteStartElement("plist");
@@ -316,33 +365,9 @@ namespace KeyKeyPreferences
                     writer.WriteEndElement(); // plist
                     writer.WriteEndDocument();
                 }
-
-                for (int attempt = 0; attempt <= 10; ++attempt)
-                {
-                    try
-                    {
-                        ReplaceOrMoveFileAtomic(tmp, path);
-                        break;
-                    }
-                    catch (IOException)
-                    {
-                        if (attempt == 10)
-                            throw;
-                        Thread.Sleep(10);
-                    }
-                    catch (UnauthorizedAccessException)
-                    {
-                        if (attempt == 10)
-                            throw;
-                        Thread.Sleep(10);
-                    }
-                }
+                sb.Append(new UTF8Encoding(false).GetString(ms.ToArray()));
             }
-            catch
-            {
-                try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
-                throw;
-            }
+            WriteTextAtomic(path, sb.ToString());
         }
 
         public static string PathForUserCannedMessages(string userDir)
@@ -855,42 +880,9 @@ namespace KeyKeyPreferences
                 return;
             }
 
-            string dir = Path.GetDirectoryName(path);
-            if (!string.IsNullOrEmpty(dir))
-                Directory.CreateDirectory(dir);
-
-            // Write sibling .tmp directly inside %APPDATA%\KeyKey so NTFS inherits S-1-15-2-1
+            // Write sibling temp directly inside %APPDATA%\KeyKey so NTFS inherits S-1-15-2-1
             // AppContainer read DACLs (never staging via %TEMP%).
-            string tmp = path + "." + Process.GetCurrentProcess().Id + "." + Environment.TickCount + ".tmp";
-            try
-            {
-                File.WriteAllText(tmp, normalizedUtf8, new UTF8Encoding(false));
-                for (int attempt = 0; attempt <= 10; ++attempt)
-                {
-                    try
-                    {
-                        ReplaceOrMoveFileAtomic(tmp, path);
-                        break;
-                    }
-                    catch (IOException)
-                    {
-                        if (attempt == 10)
-                            throw;
-                        Thread.Sleep(10);
-                    }
-                    catch (UnauthorizedAccessException)
-                    {
-                        if (attempt == 10)
-                            throw;
-                        Thread.Sleep(10);
-                    }
-                }
-            }
-            catch
-            {
-                try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
-                throw;
-            }
+            WriteTextAtomic(path, normalizedUtf8);
         }
 
         public const string CustomEnglishTranslationFileName = "CustomEnglishTranslation.txt";
@@ -1147,40 +1139,7 @@ namespace KeyKeyPreferences
                 return;
             }
 
-            string dir = Path.GetDirectoryName(path);
-            if (!string.IsNullOrEmpty(dir))
-                Directory.CreateDirectory(dir);
-
-            string tmp = path + "." + Process.GetCurrentProcess().Id + "." + Environment.TickCount + ".tmp";
-            try
-            {
-                File.WriteAllText(tmp, normalizedUtf8, new UTF8Encoding(false));
-                for (int attempt = 0; attempt <= 10; ++attempt)
-                {
-                    try
-                    {
-                        ReplaceOrMoveFileAtomic(tmp, path);
-                        break;
-                    }
-                    catch (IOException)
-                    {
-                        if (attempt == 10)
-                            throw;
-                        Thread.Sleep(10);
-                    }
-                    catch (UnauthorizedAccessException)
-                    {
-                        if (attempt == 10)
-                            throw;
-                        Thread.Sleep(10);
-                    }
-                }
-            }
-            catch
-            {
-                try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
-                throw;
-            }
+            WriteTextAtomic(path, normalizedUtf8);
         }
 
         public static void SignalConfigReload(string optionalUserDir = null)
@@ -1266,11 +1225,7 @@ namespace KeyKeyPreferences
                     string markerPath = Path.Combine(userDir, ReloadGenMarkerFileName);
                     int padLen = System.Threading.Interlocked.Increment(ref s_reloadGenPadSeq) & 7;
                     string token = DateTime.UtcNow.Ticks.ToString() + ":" + Guid.NewGuid().ToString("N") + new string(' ', padLen);
-                    using (var fs = new FileStream(markerPath, FileMode.Create, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete))
-                    using (var sw = new StreamWriter(fs, new UTF8Encoding(false)))
-                    {
-                        sw.Write(token);
-                    }
+                    WriteTextAtomic(markerPath, token);
                 }
             }
             catch

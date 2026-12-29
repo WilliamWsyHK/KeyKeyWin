@@ -147,6 +147,11 @@ public:
     bool isUsingFloatingInputBufferForTest() const { return m_usingFloatingInputBuffer; }
     RECT lastCaretRectForTest() const { return m_lastCaretRect; }
     bool hasValidCaretRectForTest() const { return m_hasValidCaretRect; }
+    RECT fallbackCaretRectForTest() const { return fallbackCaretRect(); }
+    void setLastCaretRectForTest(const RECT& rc, bool valid) {
+        m_lastCaretRect = rc;
+        m_hasValidCaretRect = valid;
+    }
     bool hasActiveCompositionForTest() const { return m_composition != nullptr; }
     bool isProfileActiveForTest() const { return m_isProfileActive; }
     bool hasActiveProfileSinkForTest() const { return m_activeProfileSinkCookie != TF_INVALID_COOKIE; }
@@ -226,8 +231,12 @@ private:
     void refreshSelfActiveKeyboardProfileFlag();
     void resetInlineCompositionCache();
     void ensureActiveContext(ITfContext* context);
-    void cleanupCompositionForContextSwitch(ITfContext* oldContext);
-    void detachCompositionWithoutClearingSession(ITfContext* oldContext);
+    void cleanupCompositionForContextSwitch(ITfContext* oldContext,
+                                            bool clearPreeditText = false,
+                                            bool forceAsyncWrite = false);
+    void detachCompositionWithoutClearingSession(ITfContext* oldContext,
+                                                 bool clearPreeditText = false,
+                                                 bool forceAsyncWrite = false);
     void setAdoptTrailingPreedit(const ITfContext* context, std::wstring text, bool requireContextStart);
     void clearAdoptTrailingPreedit();
     void disarmFirstKeyPromotion(bool clearAdoptPreedit = true);
@@ -275,7 +284,9 @@ private:
     void showPopupMenuFromFloatingBar(HMENU hMenu, POINT screenAnchor, bool openAbove);
     UINT showPopupMenuFromSymbolWindow(HMENU hMenu, POINT screenAnchor);
     bool isContextDisabledOrPassword(ITfContext* context, bool isKeyUp = false);
-    void cleanupForDisabledContext(ITfContext* context);
+    bool isContextDisabledOrReadOnly(ITfContext* context) const;
+    void cleanupForDisabledContext(ITfContext* context, bool fromReadOnlyCallback = false);
+    void restoreActiveCompositionPopupsIfFocused(bool allowActiveContextFallback);
     bool shouldShowOwnCandidatePopup() const;
     bool isOwnPopupHwnd(HWND hwnd) const;
     HWND resolveActiveOwnerHwnd(ITfContext* preferredContext = nullptr) const;
