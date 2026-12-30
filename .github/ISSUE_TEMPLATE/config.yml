@@ -1,0 +1,11 @@
+blank_issues_enabled: true
+contact_links:
+  - name: "macOS-Only Bug / UI Issue (KeyKeyMac)"
+    url: https://github.com/keithligh/KeyKeyMac/issues/new/choose
+    about: "For macOS-specific issues (Swift / InputMethodKit, macOS Preferences, menu bar, .pkg/.dmg). Shared IME engine & dictionary issues belong here in KeyKeyWin."
+  - name: "Linux-Only Bug / UI Issue (KeyKeyLinux)"
+    url: https://github.com/keithligh/KeyKeyLinux/issues/new/choose
+    about: "For Linux-specific issues (IBus + GTK, Wayland / X11, Linux UI & .deb packaging). Shared IME engine & dictionary issues belong here in KeyKeyWin."
+  - name: "Security Vulnerability (Private Report)"
+    url: https://github.com/keithligh/KeyKeyWin/security/advisories/new
+    about: "Report security vulnerabilities or suspected binary tampering privately (see SECURITY.md)."

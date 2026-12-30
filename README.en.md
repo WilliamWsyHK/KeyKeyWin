@@ -377,6 +377,13 @@ If KeyKeyWin brings back the crisp typing flow you loved in classic KeyKey, or h
 
 ---
 
+## Contributing & Security
+
+- **Cross-Platform Upstream Core (SSOT):** `KeyKeyWin` is the single upstream Source of Truth for the shared Rust IME core (`EngineRust/`, `DataTables/`, `Tools/BuildDatabase.py`) synced to [`KeyKeyMac`](https://github.com/keithligh/KeyKeyMac) and [`KeyKeyLinux`](https://github.com/keithligh/KeyKeyLinux). Please read **[`CONTRIBUTING.en.md`](CONTRIBUTING.en.md)** before opening an Issue or Pull Request (contributors using AI coding agents should also read **[`AGENTS.md`](AGENTS.md)**).
+- **Security & Community Guidelines:** See **[`SECURITY.md`](SECURITY.md)** (release verification & code signing policy) and **[`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md)**.
+
+---
+
 ## Author
 
 KeyKeyWin created by **Keith Li**, follow me on [LinkedIn](https://www.linkedin.com/in/keithlihk/) or [keithli.com](https://keithli.com).

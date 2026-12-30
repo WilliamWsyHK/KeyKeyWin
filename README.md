@@ -377,6 +377,13 @@ KeyKeyWin/
 
 ---
 
+## 參與貢獻與安全政策
+
+- **三平台共用引擎上游主倉庫（SSOT）：** `KeyKeyWin` 是 Windows、macOS（[`KeyKeyMac`](https://github.com/keithligh/KeyKeyMac)）與 Linux（[`KeyKeyLinux`](https://github.com/keithligh/KeyKeyLinux)）共用 Rust 核心（`EngineRust/`、`DataTables/`、`Tools/BuildDatabase.py`）的唯一上游真相來源。歡迎提交錯誤回報、功能討論或 Pull Request 前先參閱 **[`CONTRIBUTING.md`](CONTRIBUTING.md)**（使用 AI Coding Agent 的開發者請同時參閱 **[`AGENTS.md`](AGENTS.md)**）。
+- **安全回報與社群準則：** 請參閱 **[`SECURITY.md`](SECURITY.md)**（含發佈校驗與程式碼簽章政策）及 **[`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md)**。
+
+---
+
 ## 作者
 
 KeyKeyWin 由 **Keith Li** 創作，歡迎於 [LinkedIn](https://www.linkedin.com/in/keithlihk/) 或 [keithli.com](https://keithli.com) 追蹤我。  

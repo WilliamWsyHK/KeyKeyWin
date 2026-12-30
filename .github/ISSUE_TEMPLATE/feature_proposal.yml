@@ -1,0 +1,45 @@
+name: "功能建議與設計討論 (Feature Proposal)"
+description: "提出共用輸入法引擎、跨平台新模式或 Windows 功能建議；歡迎動手寫程式前先在此對齊設計"
+title: "[Feature]: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        歡迎提出構想！為了先對齊三平台架構與預設體驗、避免大幅重寫，建議**重大功能、新輸入模式或預設行為改動先在此簡短討論**，確定方向後再動工。
+        所有採納的建議與構想都會在 Commit 與 Release Notes 中清楚致謝（詳見 `CONTRIBUTING.md`）。
+
+  - type: dropdown
+    id: scope
+    attributes:
+      label: 影響範圍
+      options:
+        - "跨平台共用引擎與詞庫（Windows + macOS + Linux）"
+        - "僅限 Windows 11 介面或系統整合"
+        - "不確定（交由維護者評估）"
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: 想解決的使用痛點
+      description: 請舉出具體打字例子，說明目前遇到什麼不便。
+      placeholder: "例如：輸入某種字碼或詞彙時..."
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 建議方案與預設體驗
+      description: 你希望它如何運作？是否建議設為「預設開啟」或「偏好設定選用項目」？
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: willingness
+    attributes:
+      label: 貢獻意願（選填）
+      options:
+        - label: 對齊設計後，我願意提交 PR 實作
+        - label: 我只提供構想，歡迎日後實作並在 Commit 與 Release Notes 致謝

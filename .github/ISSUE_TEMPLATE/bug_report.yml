@@ -1,0 +1,48 @@
+name: "錯誤回報 (Bug Report)"
+description: "回報 Windows 11 介面問題，或跨平台共用引擎、詞庫與輸入邏輯問題"
+title: "[Bug]: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感謝你回報問題！`KeyKeyWin` 是三個平台共用引擎（`EngineRust`、詞庫與輸入邏輯）的上游主倉庫。
+        如果問題僅限於 **macOS 介面／安裝** 或 **Linux `IBus + GTK` 介面／打包**，請返回上一頁選擇 `KeyKeyMac` 或 `KeyKeyLinux`。
+
+  - type: checkboxes
+    id: platforms
+    attributes:
+      label: 受影響平台
+      options:
+        - label: Windows 11 (KeyKeyWin)
+        - label: macOS (KeyKeyMac，共用引擎或詞庫行為)
+        - label: Linux (KeyKeyLinux，共用引擎或詞庫行為)
+
+  - type: input
+    id: version
+    attributes:
+      label: KeyKey 版本
+      description: 可在「偏好設定 → 關於」或視窗標題列查看（例如 `v1.1.3`）。
+      placeholder: "v1.1.3"
+    validations:
+      required: true
+
+  - type: input
+    id: input_method
+    attributes:
+      label: 使用中的輸入法與程式
+      placeholder: "例如：混合輸入（倉頡＋粵語＋英譯）／速成五代 · Chrome / Notepad"
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: 重現步驟與預期行為
+      description: 請說明你按了哪些鍵、實際出現什麼結果、以及預期應該出現什麼結果（歡迎貼上截圖）。
+      placeholder: |
+        1. 切換至 ...
+        2. 輸入按鍵 ...
+        3. 實際結果：...
+        4. 預期結果：...
+    validations:
+      required: true
