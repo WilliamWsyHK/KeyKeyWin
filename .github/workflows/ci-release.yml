@@ -121,12 +121,21 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
       - name: Download release artifacts
         uses: actions/download-artifact@v4
         with:
           name: KeyKeyWin-Windows11-Artifacts
           path: dist
+
+      - name: Generate GitHub build provenance attestations
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            dist/KeyKeyWin-Setup-*.exe
+            dist/KeyKeyWin-Portable-*-win11.zip
 
       - name: Publish GitHub Release on version tag
         uses: softprops/action-gh-release@v2
