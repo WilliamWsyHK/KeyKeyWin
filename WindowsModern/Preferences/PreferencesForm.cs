@@ -63,6 +63,8 @@ namespace KeyKeyPreferences
         private readonly List<string> _moduleListIds = new List<string>();
         private ComboBox _cmbPrimaryIm;
         private ComboBox _cmbInitialMode;
+        private Label _lblInitialModeCapsHint;
+        private bool _initialModeCapsHintVisible;
         private CheckBox _chkShiftToggle;
         private CheckBox _chkShiftCommitRawAscii;
         private CheckBox _chkCapsLockAlpha;
@@ -1791,6 +1793,23 @@ namespace KeyKeyPreferences
             _cmbInitialMode.DisplayMember = "Value";
             AddRow(basicGrid, T("啟動時初始模式：", "启动时初始模式：", "Initial Input Mode:"), _cmbInitialMode);
 
+            _lblInitialModeCapsHint = new Label
+            {
+                Text = T(
+                    "已啟用 Caps Lock 切換中／英文：啟動模式跟隨鍵盤 Caps Lock 燈號（燈滅＝中文，燈亮＝英文），此選項暫時鎖定。",
+                    "已启用 Caps Lock 切换中／英文：启动模式跟随键盘 Caps Lock 指示灯（灯灭＝中文，灯亮＝英文），此选项暂时锁定。",
+                    "Caps Lock toggle is active: startup mode follows the keyboard Caps Lock state (OFF = Chinese, ON = English), so this setting is locked."),
+                ForeColor = SystemColors.GrayText,
+                AutoSize = true,
+                UseMnemonic = false,
+                Dock = DockStyle.Fill,
+                Margin = SPad(4, 0, 4, 4),
+                Visible = false
+            };
+            int initialModeHintRow = basicGrid.RowCount++;
+            basicGrid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            basicGrid.Controls.Add(_lblInitialModeCapsHint, 1, initialModeHintRow);
+
             var toggleGrid = SuspendBox(new TableLayoutPanel
             {
                 Dock = DockStyle.Fill,
@@ -1855,6 +1874,7 @@ namespace KeyKeyPreferences
             };
             _chkCapsLockAlpha.CheckedChanged += (s, e) =>
             {
+                RefreshInitialModeControlState();
                 if (_suppressDirty || _syncingShiftToggle) return;
                 _syncingShiftToggle = true;
                 try
@@ -5153,7 +5173,7 @@ namespace KeyKeyPreferences
             heroText.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             heroText.Controls.Add(new Label
             {
-                Text = "KeyKey  1.1.2",
+                Text = "KeyKey  1.1.3",
                 Font = F(13.5f, FontStyle.Bold),
                 ForeColor = Color.FromArgb(88, 28, 135),
                 AutoSize = true,
@@ -6563,6 +6583,7 @@ namespace KeyKeyPreferences
             {
                 _chkShiftToggle.Checked = false;
             }
+            RefreshInitialModeControlState();
             if (_chkShiftCommitRawAscii != null)
             {
                 _chkShiftCommitRawAscii.Checked =
@@ -7810,17 +7831,39 @@ namespace KeyKeyPreferences
             _chkShowFloatingBar.Checked = enabled;
         }
 
+        private void RefreshInitialModeControlState()
+        {
+            bool capsOn = _chkCapsLockAlpha != null && _chkCapsLockAlpha.Checked;
+            _initialModeCapsHintVisible = capsOn;
+            if (_cmbInitialMode != null)
+            {
+                _cmbInitialMode.Enabled = !capsOn;
+            }
+            if (_lblInitialModeCapsHint != null)
+            {
+                _lblInitialModeCapsHint.Visible = capsOn;
+            }
+        }
+
         public bool TestCoreKeyKeyParityUiForTest()
         {
-            // 1. Shift / Caps Lock mutual exclusion
+            // 1. Shift / Caps Lock mutual exclusion + Issue #41 non-destructive InitialInputMode lock & hint
             bool origShift = _chkShiftToggle.Checked;
             bool origCaps = _chkCapsLockAlpha.Checked;
+            string origInitMode = SelectedComboKey(_cmbInitialMode, "Chinese");
+            SelectComboByKey(_cmbInitialMode, "English");
             _chkCapsLockAlpha.Checked = true;
             if (_chkShiftToggle.Checked) return false;
+            if (_cmbInitialMode.Enabled || !IsInitialModeCapsHintVisibleForTest()) return false;
+            if (SelectedComboKey(_cmbInitialMode, "Chinese") != "English") return false;
             _chkShiftToggle.Checked = true;
             if (_chkCapsLockAlpha.Checked) return false;
+            if (!_cmbInitialMode.Enabled || IsInitialModeCapsHintVisibleForTest()) return false;
+            if (SelectedComboKey(_cmbInitialMode, "Chinese") != "English") return false;
+            SelectComboByKey(_cmbInitialMode, origInitMode);
             _chkShiftToggle.Checked = origShift;
             _chkCapsLockAlpha.Checked = origCaps;
+            RefreshInitialModeControlState();
 
             // 2. Cangjie & Quick independent Gen 3 vs Gen 5 editing (zero blind cross-generation overwrite)
             SelectPage(_tabCangjieSimplex);
@@ -9189,6 +9232,30 @@ namespace KeyKeyPreferences
             return _chkCapsLockAlpha != null && _chkCapsLockAlpha.Checked;
         }
 
+        public bool IsInitialModeComboEnabledForTest()
+        {
+            return _cmbInitialMode != null && _cmbInitialMode.Enabled;
+        }
+
+        public bool IsInitialModeCapsHintVisibleForTest()
+        {
+            if (_lblInitialModeCapsHint == null) return false;
+            return Visible ? _lblInitialModeCapsHint.Visible : _initialModeCapsHintVisible;
+        }
+
+        public void SetInitialModeForTest(string modeKey)
+        {
+            if (_cmbInitialMode != null)
+            {
+                SelectComboByKey(_cmbInitialMode, modeKey);
+            }
+        }
+
+        public string GetInitialModeForTest()
+        {
+            return _cmbInitialMode != null ? SelectedComboKey(_cmbInitialMode, "Chinese") : "Chinese";
+        }
+
         public void SetShiftSpaceFullWidthForTest(bool enabled)
         {
             if (_chkShiftSpaceFullWidth != null)
@@ -9266,6 +9333,46 @@ namespace KeyKeyPreferences
                                 throw new Exception("Phrase grid row[" + r + "].Height mismatch at Preferences[" + _lang + "," + variantTag + ",scale=" + scaleStr + "]: got " + _phraseGrid.Rows[r].Height + ", expected " + expectedRowH);
                             }
                         }
+                    }
+                }
+
+                // Also verify Tab 0 (General) with Caps Lock toggle active so _lblInitialModeCapsHint
+                // wrapping label is checked across all DPI/locale/compact1024 sweeps.
+                bool origCapsForLayout = _chkCapsLockAlpha != null && _chkCapsLockAlpha.Checked;
+                bool origShiftForLayout = _chkShiftToggle != null && _chkShiftToggle.Checked;
+                bool origCommitAsciiForLayout = _chkShiftCommitRawAscii != null && _chkShiftCommitRawAscii.Checked;
+                try
+                {
+                    SelectPage(_tabGeneral);
+                    if (_chkCapsLockAlpha != null)
+                    {
+                        _chkCapsLockAlpha.Checked = true;
+                    }
+                    PerformLayout();
+                    Application.DoEvents();
+                    if (IsInitialModeComboEnabledForTest() || !IsInitialModeCapsHintVisibleForTest())
+                    {
+                        throw new Exception("InitialInputMode lock/hint state mismatch at PreferencesForm[" + _lang + "," + variantTag + ",tab=0-capsLockHint,scale=" + scaleStr + "]");
+                    }
+                    WinFormsDpiHelper.VerifyNoClippedControls(
+                        this,
+                        "PreferencesForm[" + _lang + "," + variantTag + ",tab=0-capsLockHint,scale=" + scaleStr + "]",
+                        _dpiScale);
+                }
+                finally
+                {
+                    bool prevSup = _suppressDirty;
+                    _suppressDirty = true;
+                    try
+                    {
+                        if (_chkCapsLockAlpha != null) _chkCapsLockAlpha.Checked = origCapsForLayout;
+                        if (_chkShiftToggle != null) _chkShiftToggle.Checked = origShiftForLayout;
+                        if (_chkShiftCommitRawAscii != null) _chkShiftCommitRawAscii.Checked = origCommitAsciiForLayout;
+                        RefreshInitialModeControlState();
+                    }
+                    finally
+                    {
+                        _suppressDirty = prevSup;
                     }
                 }
 

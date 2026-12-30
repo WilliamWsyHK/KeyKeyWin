@@ -6414,6 +6414,88 @@ int main(int argc, char* argv[]) {
             }
         }
 
+        // 44f. v1.1.3 BlendedMixed Layer 3.5 post-exact 3..4-key Cangjie prefix tail (KeyKeyMac #6):
+        //      verifies real cooked KeyKeyLexicon.klm with CangjieGeneration="5" surfaces #1 品 + all 9
+        //      BIG5-HKSCS prefix completions for 'rrr', keeps #1 苖 & #2 銅鑼灣 ahead of prefix tail
+        //      for 'tlw', and preserves BIG5-HKSCS default for 'but' -> 但係.
+        {
+            {
+                std::ofstream bpl(mixUser / "com.keykeywin.KeyKey.BlendedMixed.plist", std::ios::binary);
+                bpl << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+                    << "<plist version=\"1.0\"><dict>\n"
+                    << "  <key>CangjieGeneration</key><string>5</string>\n"
+                    << "</dict></plist>\n";
+            }
+            rtMix.checkAndReloadConfigIfNeeded(true);
+            sMix->activate();
+
+            // rrr -> #1 品, all 9 expected BIG5-HKSCS prefix completions present, trailing EN 'rrr' last,
+            // Enter commits 'rrr' from Page 1, Space commits '品'.
+            sMix->clearComposition();
+            std::wstring committed;
+            KeyKeyStepResult res;
+            TypeKeys(*sMix, "rrr", committed, res);
+            Expect(res.candidateVisible && !res.allCandidates.empty() &&
+                       res.allCandidates[0] == L"\u54C1" &&
+                       res.allCandidates.back() == L"rrr",
+                   "Section 44f: BlendedMixed 'rrr' keeps #1 品 and trailing EN 'rrr'");
+            const std::vector<std::wstring> expectedRrr = {
+                L"\u54C1",          // 品
+                L"\u55BF",          // 喿
+                L"\U00020EDD",      // 𠻝
+                L"\u563D",          // 嘽
+                L"\u789E",          // 碞
+                L"\u35CA",          // 㗊
+                L"\u35C1",          // 㗁
+                L"\u55A6",          // 喦
+                L"\u5D52"           // 嵒
+            };
+            for (const auto& ch : expectedRrr) {
+                Expect(std::find(res.allCandidates.begin(), res.allCandidates.end(), ch) != res.allCandidates.end(),
+                       "Section 44f: BlendedMixed 'rrr' cooked KLM includes all 9 BIG5-HKSCS completions");
+            }
+            KeyKeyStepResult entRrr = sMix->handleOVKey(OVKeyCode::Return, 0);
+            Expect(entRrr.committedText == L"rrr",
+                   "Section 44f: BlendedMixed 'rrr' + Enter from Page 1 commits raw ASCII 'rrr'");
+
+            sMix->clearComposition();
+            committed.clear();
+            TypeKeys(*sMix, "rrr", committed, res);
+            KeyKeyStepResult pg2Rrr = sMix->handleOVKey(OVKeyCode::PageDown, 0);
+            Expect(!pg2Rrr.candidates.empty() && pg2Rrr.candidates.back() == L"rrr" &&
+                       !pg2Rrr.candidateAnnotations.empty() && pg2Rrr.candidateAnnotations.back() == L"EN",
+                   "Section 44f: BlendedMixed 'rrr' Page 2 ends with EN 'rrr'");
+            sMix->clearComposition();
+
+            committed.clear();
+            TypeKeys(*sMix, "rrr", committed, res);
+            KeyKeyStepResult spRrr = sMix->handleOVKey(OVKeyCode::Space, 0);
+            Expect(spRrr.committedText == L"\u54C1",
+                   "Section 44f: BlendedMixed 'rrr' + Space commits locked #1 品");
+
+            // tlw -> #1 苖, #2 銅鑼灣 strictly ahead of Layer 3.5 prefix tail (黄/蔞)
+            sMix->clearComposition();
+            committed.clear();
+            TypeKeys(*sMix, "tlw", committed, res);
+            auto itWong = std::find(res.allCandidates.begin(), res.allCandidates.end(), L"\u9EC4");
+            auto itLau = std::find(res.allCandidates.begin(), res.allCandidates.end(), L"\u851E");
+            Expect(res.candidateVisible && res.allCandidates.size() >= 4 &&
+                       res.allCandidates[0] == L"\u82D6" &&
+                       res.allCandidates[1] == L"\u9285\u947C\u7063" &&
+                       itWong != res.allCandidates.end() && (itWong - res.allCandidates.begin()) >= 2 &&
+                       itLau != res.allCandidates.end() && (itLau - res.allCandidates.begin()) >= 2,
+                   "Section 44f: BlendedMixed 'tlw' preserves #1 苖 & #2 銅鑼灣 ahead of Layer 3.5 prefix tail");
+            sMix->clearComposition();
+
+            // but -> 但係 remains intact under BIG5-HKSCS default
+            committed.clear();
+            TypeKeys(*sMix, "but", committed, res);
+            Expect(res.candidateVisible && !res.candidates.empty() &&
+                       std::find(res.candidates.begin(), res.candidates.end(), L"\u4F46\u4FC2") != res.candidates.end(),
+                   "Section 44f: BlendedMixed 'but' still surfaces 但係 under BIG5-HKSCS default");
+            sMix->clearComposition();
+        }
+
         // 44d. Mode 2: Global EnableEnglishTranslation=true across Quick 3, Stroke5, SmartCantonese, HanyuPinyin
         {
             std::ofstream pl(mixUser / "com.keykeywin.KeyKey.plist", std::ios::binary);

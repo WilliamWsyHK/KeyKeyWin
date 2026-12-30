@@ -14,9 +14,9 @@ using System.Windows.Forms;
 [assembly: AssemblyCompany("KeyKeyWin")]
 [assembly: AssemblyProduct("KeyKey for Windows 11")]
 [assembly: AssemblyCopyright("KeyKeyWin created by Keith Li. MIT License.")]
-[assembly: AssemblyVersion("1.1.2.0")]
-[assembly: AssemblyFileVersion("1.1.2.0")]
-[assembly: AssemblyInformationalVersion("1.1.2-win11-2026")]
+[assembly: AssemblyVersion("1.1.3.0")]
+[assembly: AssemblyFileVersion("1.1.3.0")]
+[assembly: AssemblyInformationalVersion("1.1.3-win11-2026")]
 
 namespace KeyKeyPreferences
 {
@@ -578,21 +578,53 @@ namespace KeyKeyPreferences
                 if (afterLangSwap.GetString("ChineseConverterToggleKey", "s") != "")
                     throw new Exception("Disabled ChineseConverterToggleKey=\"\" did not persist cleanly.");
 
-                // 1b-2. Verify Issue #34 CommitRawAsciiOnShiftToggle UI coordination & persistence:
-                //       checking CommitRawAsciiOnShiftToggle auto-enables Shift toggle and disables Caps Lock toggle;
-                //       disabling Shift toggle auto-unchecks CommitRawAsciiOnShiftToggle.
+                // 1b-2. Verify Issue #34 CommitRawAsciiOnShiftToggle UI coordination & persistence
+                //       and Issue #41 non-destructive InitialInputMode lock/hint under Caps Lock toggle:
+                //       enabling Caps Lock toggle locks _cmbInitialMode + shows hint while preserving
+                //       InitialInputMode="English" in .plist; checking CommitRawAsciiOnShiftToggle
+                //       auto-enables Shift toggle, disables Caps Lock toggle, and unlocks _cmbInitialMode.
                 using (var shiftForm = new PreferencesForm(isolatedDir, systemDb, false, "zh-HK", false))
                 {
                     if (shiftForm.IsShiftToggleCheckedForTest() || shiftForm.IsShiftCommitRawAsciiCheckedForTest())
                         throw new Exception("Shift toggle and CommitRawAsciiOnShiftToggle should initially be unchecked.");
+                    if (!shiftForm.IsInitialModeComboEnabledForTest() || shiftForm.IsInitialModeCapsHintVisibleForTest())
+                        throw new Exception("InitialInputMode combo should start enabled with Caps Lock hint hidden.");
+                    shiftForm.SetInitialModeForTest("English");
                     shiftForm.SetCapsLockAlphaForTest(true);
+                    if (shiftForm.IsInitialModeComboEnabledForTest() ||
+                        !shiftForm.IsInitialModeCapsHintVisibleForTest() ||
+                        shiftForm.GetInitialModeForTest() != "English")
+                    {
+                        throw new Exception("Enabling Caps Lock toggle must lock _cmbInitialMode, show hint, and preserve 'English'.");
+                    }
+                    shiftForm.SaveSettings();
+                }
+                var capsLockDoc = PlistStore.Load(generalPlist);
+                if (!capsLockDoc.GetBool("EnablesCapsLockAsAlphanumericModeToggle", false) ||
+                    capsLockDoc.GetString("InitialInputMode", "") != "English")
+                {
+                    throw new Exception("Saving with Caps Lock toggle active must preserve InitialInputMode='English' in .plist.");
+                }
+                using (var shiftForm = new PreferencesForm(isolatedDir, systemDb, false, "zh-HK", false))
+                {
+                    if (!shiftForm.IsCapsLockAlphaCheckedForTest() ||
+                        shiftForm.IsInitialModeComboEnabledForTest() ||
+                        !shiftForm.IsInitialModeCapsHintVisibleForTest() ||
+                        shiftForm.GetInitialModeForTest() != "English")
+                    {
+                        throw new Exception("Reloading with Caps Lock toggle active did not restore locked _cmbInitialMode + hint + preserved 'English'.");
+                    }
                     shiftForm.SetShiftCommitRawAsciiForTest(true);
                     if (!shiftForm.IsShiftToggleCheckedForTest() ||
                         !shiftForm.IsShiftCommitRawAsciiCheckedForTest() ||
-                        shiftForm.IsCapsLockAlphaCheckedForTest())
+                        shiftForm.IsCapsLockAlphaCheckedForTest() ||
+                        !shiftForm.IsInitialModeComboEnabledForTest() ||
+                        shiftForm.IsInitialModeCapsHintVisibleForTest() ||
+                        shiftForm.GetInitialModeForTest() != "English")
                     {
-                        throw new Exception("Checking CommitRawAsciiOnShiftToggle must auto-enable Shift toggle and disable Caps Lock toggle.");
+                        throw new Exception("Checking CommitRawAsciiOnShiftToggle must auto-enable Shift toggle, disable Caps Lock toggle, unlock _cmbInitialMode, and preserve 'English'.");
                     }
+                    shiftForm.SetInitialModeForTest("Chinese");
                     shiftForm.SaveSettings();
                 }
                 var shiftEnabledDoc = PlistStore.Load(generalPlist);
