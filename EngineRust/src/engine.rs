@@ -14272,7 +14272,8 @@ go 哥
                     assert_eq!(sess.handle_ov_key(&mut rt, b'\'' as u32, 0, "").committed_text, "是");
                 }
 
-                sess.handle_ov_key(&mut rt, b'z' as u32, 0, "");
+                // `h` is a valid prefix but has no exact candidate; live compose rejects dead prefixes.
+                sess.handle_ov_key(&mut rt, b'h' as u32, 0, "");
                 let invalid = sess.handle_ov_key(&mut rt, b'\'' as u32, 0, "");
                 assert!(invalid.beep && invalid.committed_text.is_empty() && !invalid.composing_text.is_empty());
                 sess.handle_ov_key(&mut rt, KEY_ESC, 0, "");
